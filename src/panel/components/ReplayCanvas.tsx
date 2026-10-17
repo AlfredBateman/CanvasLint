@@ -21,11 +21,10 @@ export function ReplayCanvas() {
 
   const loaded        = usePanelStore((s) => s.frame);
   const commandCursor = usePanelStore((s) => s.commandCursor);
-  const frameCount    = usePanelStore((s) => s.frameCount);
+  const noFrames      = usePanelStore((s) => s.frameCount === 0);
   // ponytail: size as of the canvas's first recorded command; a later resize of the source canvas isn't seen.
-  const meta          = usePanelStore((s) => s.canvases.find((c) => c.canvasId === s.canvasId));
-  const width         = meta?.width  ?? 300; // the HTML canvas default
-  const height        = meta?.height ?? 150;
+  const width         = usePanelStore((s) => s.canvases.find((c) => c.canvasId === s.canvasId)?.width  ?? 300); // the HTML canvas default
+  const height        = usePanelStore((s) => s.canvases.find((c) => c.canvasId === s.canvasId)?.height ?? 150);
   const { setWarnings } = usePanelStore(selectActions);
 
   // Runs after React applied width/height (which clears the bitmap when they change).
@@ -64,8 +63,8 @@ export function ReplayCanvas() {
 
       {!loaded && (
         <div className="replay-canvas__overlay" aria-hidden="true">
-          <strong>{frameCount === 0 ? 'No frames captured' : 'No frame loaded'}</strong>
-          <span>{frameCount === 0 ? 'Record, then draw on the inspected page.' : 'Pick a canvas with frames.'}</span>
+          <strong>{noFrames ? 'No frames captured' : 'No frame loaded'}</strong>
+          <span>{noFrames ? 'Record, then draw on the inspected page.' : 'Pick a canvas with frames.'}</span>
         </div>
       )}
     </div>

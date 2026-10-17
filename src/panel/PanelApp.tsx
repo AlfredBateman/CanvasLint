@@ -9,7 +9,7 @@
  */
 
 import { useCallback } from 'react';
-import { useWorkerPort }   from './useWorkerPort';
+import { useWorkerPort, type Request } from './useWorkerPort';
 import { useFrames }       from './useFrames';
 import { usePanelStore, selectActions } from './usePanelStore';
 import { PanelHeader }    from './components/PanelHeader';
@@ -17,13 +17,20 @@ import { TimelineSlider } from './components/TimelineSlider';
 import { CommandList }    from './components/CommandList';
 import { ReplayCanvas }   from './components/ReplayCanvas';
 
+/** Runs useFrames in its own component: it subscribes to every count update, which must not re-render the panel. */
+function FrameSync({ request }: { request: Request }) {
+  useFrames(request);
+  return null;
+}
+
 export function PanelApp() {
   const { sendToWorker, request } = useWorkerPort();
-  useFrames(request);
 
   const connectionStatus  = usePanelStore((s) => s.status);
   const recordingStatus   = usePanelStore((s) => s.recordingStatus);
-  const warnings          = usePanelStore((s) => s.warnings);
+  // A number, not the array: every replay sets a new warnings array.
+  const warningCount      = usePanelStore((s) => s.warnings.filter((w) => w.kind !== 'buffer-full').length
+    + (s.bufferHasWrapped ? 1 : 0));
   const bufferHasWrapped  = usePanelStore((s) => s.bufferHasWrapped);
   const interrupted       = usePanelStore((s) => s.interrupted);
   const commandCount      = usePanelStore((s) => s.frame?.frame.commands.length ?? 0);
@@ -45,11 +52,9 @@ export function PanelApp() {
     });
   }, [hardReset, sendToWorker]);
 
-  const warningCount = warnings.filter((w) => w.kind !== 'buffer-full').length
-    + (bufferHasWrapped ? 1 : 0);
-
   return (
     <div className="panel-root" data-connection={connectionStatus}>
+      <FrameSync request={request} />
 
       {/* Row 1 — Header */}
       <PanelHeader

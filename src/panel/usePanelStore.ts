@@ -129,7 +129,11 @@ export const usePanelStore = create<PanelStore>()((set) => ({
     setRecordingStatus: (recordingStatus) => set({ recordingStatus }),
     setWarnings:        (warnings) => set({ warnings }),
 
-    setCanvases: (canvases) => set((s) => ({ canvases, canvasId: s.canvasId ?? canvases[0]?.canvasId ?? null })),
+    // Every update re-lists the canvases; keep the old array when nothing changed, so subscribers don't re-render.
+    setCanvases: (canvases) => set((s) => ({
+      canvases: JSON.stringify(canvases) === JSON.stringify(s.canvases) ? s.canvases : canvases,
+      canvasId: s.canvasId ?? canvases[0]?.canvasId ?? null,
+    })),
     selectCanvas: (canvasId) => set({ canvasId, frameRange: null, frameCursor: null, frame: null, commandCursor: null }),
     setFrameRange:    (frameRange) => set({ frameRange }),
     setFrameCursor:   (frameCursor) => set({ frameCursor, commandCursor: null }),
