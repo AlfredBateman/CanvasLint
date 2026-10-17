@@ -2,18 +2,16 @@
 
 ## Interception coverage (S3, O6)
 
-`src/inject/index.ts` runs as a manifest content script with `"world": "MAIN"`, `"run_at": "document_start"`, `all_frames: false` (Chrome 111+, so `"minimum_chrome_version": "111"`). There is no lazy injection, no `<script>` tag and no web-accessible resource.
+`src/inject/index.ts` runs as a manifest content script with `"world": "MAIN"`, `"run_at": "document_start"`, `all_frames: false` (Chrome 111+; the manifest now requires 114, see the history decision below). There is no lazy injection, no `<script>` tag and no web-accessible resource.
 
 Coverage comes from enumerating `Object.getOwnPropertyNames()` of `CanvasRenderingContext2D.prototype` and `OffscreenCanvasRenderingContext2D.prototype`, so it follows the browser. The lists below are what Playwright's bundled Chromium 156 exposes. Both prototypes are identical except that `drawFocusIfNeeded` exists only on `CanvasRenderingContext2D`.
 
 **Methods, recorded as `{ method, args }`:**
-`arc`, `arcTo`, `beginPath`, `bezierCurveTo`, `clearRect`, `clip`, `closePath`, `drawFocusIfNeeded`, `ellipse`, `fill`, `fillRect`, `fillText`, `lineTo`, `moveTo`, `putImageData`, `quadraticCurveTo`, `rect`, `reset`, `resetTransform`, `rotate`, `roundRect`, `scale`, `setLineDash`, `setTransform`, `stroke`, `strokeRect`, `strokeText`, `transform`, `translate`
+`arc`, `arcTo`, `beginPath`, `bezierCurveTo`, `clearRect`, `clip`, `closePath`, `drawFocusIfNeeded`, `ellipse`, `fill`, `fillRect`, `fillText`, `lineTo`, `moveTo`, `putImageData`, `quadraticCurveTo`, `rect`, `reset`, `resetTransform`, `restore`, `rotate`, `roundRect`, `save`, `scale`, `setLineDash`, `setTransform`, `stroke`, `strokeRect`, `strokeText`, `transform`, `translate`
 
-**Methods wrapped by hand:**
-- `drawImage`: recorded as `drawImage:3` / `:5` / `:9` by argument count
-- `save` / `restore`: carry `saveDepthAfter`; `restore` also carries `stackDrift`. `reset` clears the depth counter.
+**Method wrapped by hand:** `drawImage`, recorded as `drawImage:3` / `:5` / `:9` by argument count. (`save`/`restore` used to carry `saveDepthAfter`/`stackDrift` for the render-block parser; both went with it.)
 
-**Read-only methods (denylist):** the call is recorded with `readOnly: true`, the page gets the native return value, and replay skips it.
+**Read-only methods (`READ_ONLY_METHODS` in `src/types/canvas-commands.ts`):** recorded like any other call, the page gets the native return value, and replay skips them by name.
 `createConicGradient`, `createImageData`, `createLinearGradient`, `createPattern`, `createRadialGradient`, `getContextAttributes`, `getImageData`, `getLineDash`, `getTransform`, `isContextLost`, `isPointInPath`, `isPointInStroke`, `measureText`
 
 **Setters, recorded as `{ method: 'set:<name>', value }`:**
@@ -21,7 +19,7 @@ Coverage comes from enumerating `Object.getOwnPropertyNames()` of `CanvasRenderi
 
 **`getContext`** on `HTMLCanvasElement.prototype` and `OffscreenCanvas.prototype` is wrapped. A 2D context's effective `alpha`, `willReadFrequently`, `desynchronized` and `colorSpace` (read with the native `getContextAttributes`) are kept for that canvas. `webgl`, `webgl2`, `webgpu` and `bitmaprenderer` contexts come back untouched, and none of their prototypes are wrapped.
 
-**`CANVAS_META`** is posted once per canvas, just before its first recorded command (not at `getContext`), with: `canvasId`, `kind`, bitmap `width`/`height`, `clientWidth`/`clientHeight` (or `null` for an `OffscreenCanvas` or a detached canvas), `devicePixelRatio` and the context attributes. Sending it at the first draw keeps pages that call `getContext` but never draw from waking the worker, and it reads the size after the usual resize-for-DPR. The worker keeps the list per tab: `WORKER_SNAPSHOT.canvases` keeps it across a hard reset and clears it on navigation. Later resizes are not tracked.
+**`CANVAS_META`** is posted once per canvas, just before its first recorded command (not at `getContext`), with: `canvasId`, `kind`, bitmap `width`/`height`, `clientWidth`/`clientHeight` (or `null` for an `OffscreenCanvas` or a detached canvas), `devicePixelRatio` and the context attributes. Sending it at the first draw keeps pages that call `getContext` but never draw from waking the worker, and it reads the size after the usual resize-for-DPR. The worker keeps the list per tab and returns it for `LIST_CANVASES`; it survives a hard reset and a worker restart (it is mirrored to `chrome.storage.session`) and is cleared on navigation. Later resizes are not tracked.
 
 **Not covered:**
 - Getters: reads such as `ctx.fillStyle` are not recorded. Neither is the getter-only `canvas`.
@@ -30,3 +28,22 @@ Coverage comes from enumerating `Object.getOwnPropertyNames()` of `CanvasRenderi
 - Iframes (`all_frames: false`)
 
 **Replay:** it only knows the typed variants in `src/types/canvas-commands.ts`. Newly captured methods and setters such as `roundRect`, `reset` and `set:filter` are recorded but replay as `unknown-command` warnings (S14).
+
+## Capture history and the idle-killed worker (S6, S7, idle kill)
+
+**Decision:** the history stays in the service worker's memory. An open panel pings the worker every 20 s, and a worker that restarts anyway says so: the panel shows "capture was interrupted".
+
+**Model** (`src/background/history.ts`): per tab, frames in arrival order. A frame is one canvas's commands between two animation-frame flushes. The inject script numbers its rAF flushes, and the 500-command eager flush keeps the number, so a burst stays one frame. Commands are `(method, args | value)` with frame-relative indices. Whole oldest frames are evicted past 10,000 frames or 32 MiB (estimated) per tab, and push is O(1) amortised. Refs are interned per refId, so an image's `src` (possibly a multi-MB `data:` URL) is held once and sent once per `GET_FRAME` as `assets`. The panel asks `LIST_CANVASES`, `LIST_FRAMES` (a consecutive id range) and `GET_FRAME` and holds one frame at a time.
+
+**Why, from Chrome's documented behavior** ([service worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle)):
+- Chrome stops an extension worker after 30 s without events. Receiving an event or calling an extension API resets the timer, and since Chrome 114, so does each message on a long-lived port. Merely holding a port open no longer counts.
+- A drawing page sends one port message per frame, and an open panel pings every 20 s. So the worker can only idle out when no capturing tab has drawn and no panel has been open for 30 s. That is the time nobody is looking at the history.
+- `chrome.storage.session` is in memory, outlives the worker, and is cleared on browser restart or extension reload (10 MB quota). That is the right lifetime for a "this tab had history" marker. The marker and each tab's `CanvasMeta` are written when a tab gains or loses history or a canvas appears, never per batch.
+
+**Rejected:**
+- *IndexedDB.* Capture is on by default on every page from `document_start` (S3). Persisting would mean every canvas page (ads, maps, games) writes its frame stream to disk continuously, to protect history that is only lost while nobody inspects it. It would also put page text (`fillText`) on disk, and every message would have to wait for an async rehydrate.
+- *History in the panel page.* The panel exists only while DevTools is open, but capture starts before that, so the worker would still hold everything recorded first. It would add a second store without closing the gap.
+
+**Measured:** under Playwright the worker is never idle-killed. With no port, with an open idle port, and with a 20 s ping, the worker was still running after 45 s idle (probe, Chromium 156). So the 30 s timer is documented, not measured here. The e2e tests stop the worker with CDP `ServiceWorker.stopAllWorkers`, as Chrome would, and check the notice with DevTools opened afterwards and with the panel already open. The byte estimate came within 3–8 % of measured V8 heap growth for 200k commands in Node (28.8 MB estimated vs 29.8 MB measured, 27.5 vs 29.8). Push cost is 0.56–0.66 µs at 1k frames and 0.84–0.96 µs at 100k (the unit test fails a ratio above 3×; with a per-push copy it was 321×).
+
+**Downside:** history recorded while DevTools is closed is lost once the tab stops drawing for 30 s. The common case is a chart drawn at load and inspected a minute later. The panel then shows the notice and the page has to be reloaded to record it again. The worker also loses pause state and the relay port on a restart, so a tab paused before the restart cannot be resumed until it reloads (found by reading the code, not tested). The cap is per tab, so N drawing tabs can hold N × 32 MiB. The manifest now needs Chrome 114 (port messages as keep-alive) and the `storage` permission, which shows no install warning.

@@ -19,14 +19,14 @@
  *      (chrome.runtime.Port — long-lived, named 'devtools')
  *      A panel subscribes to one tab with DEVTOOLS_INIT and receives only that
  *      tab's snapshot, status, and ~4 Hz WORKER_COUNT updates; it sends
- *      control commands (record/pause/reset) and command-slice requests.
+ *      control commands (record/pause/reset) and requests (list canvases,
+ *      list frames, get one frame), each answered by a REPLY with its id.
  *
  * All messages are discriminated on `type` and fully typed.
  * `unknown` is used at trust boundaries (A).
  */
 
-import type { CanvasCommand }     from './canvas-commands';
-import type { RenderBlock }       from './render-blocks';
+import type { CanvasCommand, CapturedCommand } from './canvas-commands';
 import type { RecordingStatus } from './app-state';
 
 // ─── Channel A: Page script → Content script ──────────────────────────────
@@ -37,15 +37,23 @@ import type { RecordingStatus } from './app-state';
 export const PAGE_MESSAGE_SENTINEL = '__canvasLint' as const;
 
 /**
- * Payload posted by the injected script to the content script.
  * Commands are BATCHED: the inject script collects all calls fired during a
  * single animation frame and sends them as one array, reducing postMessage
  * overhead from O(commands) to O(frames) ≈ 60/s max.
+ *
+ * `frame` counts animation-frame flushes. An eager flush (500 queued commands)
+ * keeps the current number, so the worker can join a frame's batches.
  */
+export interface CommandBatch {
+  readonly frame: number;
+  readonly commands: CapturedCommand[];
+}
+
+/** Payload posted by the injected script to the content script. */
 export interface PageCommandBatchMessage {
   readonly [PAGE_MESSAGE_SENTINEL]: true;
   readonly type: 'CANVAS_COMMAND_BATCH';
-  readonly payload: CanvasCommand[];
+  readonly payload: CommandBatch;
 }
 
 /** Sent once per canvas, before its first recorded command. */
@@ -89,7 +97,7 @@ export const CONTENT_RELAY_PORT_NAME = 'content-relay' as const;
 /** Relays a BATCH of captured commands from the content script to the background. */
 export interface RelayCommandBatchMessage {
   readonly type: 'RELAY_COMMAND_BATCH';
-  readonly payload: CanvasCommand[];
+  readonly payload: CommandBatch;
 }
 
 /** Sent when the content script detects a page navigation (URL change). */
@@ -114,6 +122,22 @@ export interface ContentControlMessage {
   readonly payload: { cmd: 'pause' | 'resume' | 'reset' };
 }
 
+// ─── Frames ─────────────────────────────────────────────────────────────────
+
+/**
+ * The commands one canvas issued between two animation-frame flushes.
+ * `id` is per canvas and consecutive; command indices are frame-relative.
+ * Refs in `commands` carry no `data`: it is sent once per frame in `assets`.
+ */
+export interface Frame {
+  readonly id: number;
+  readonly canvasId: number;
+  readonly timestamp: number;
+  readonly commands: CanvasCommand[];
+  /** Set when the frame hit the history's byte cap; later commands of the frame were dropped. */
+  readonly truncated?: true;
+}
+
 // ─── Channel C: DevTools panel → Background worker (Port messages) ─────────
 
 /**
@@ -130,7 +154,7 @@ export interface StartRecordingMessage {
   readonly type: 'START_RECORDING';
 }
 
-/** Panel pauses recording (buffer retained). */
+/** Panel pauses recording (history retained). */
 export interface PauseRecordingMessage {
   readonly type: 'PAUSE_RECORDING';
 }
@@ -141,34 +165,48 @@ export interface HardResetMessage {
   readonly payload: { tabId: number };
 }
 
+/** Sent every 20 s by an open panel: each port message resets the worker's 30 s idle timer (Chrome 114+). */
+export interface PingMessage {
+  readonly type: 'PING';
+}
+
+/** Request name → request payload and reply payload. */
+export interface Requests {
+  LIST_CANVASES: { req: { tabId: number }; res: CanvasMeta[] };
+  /** Frame ids are consecutive per canvas, so the list is a range; null when the canvas has none left. */
+  LIST_FRAMES:   { req: { tabId: number; canvasId: number }; res: { firstId: number; lastId: number } | null };
+  /** `assets`: refId → data (e.g. an image src) for the refs in this frame. Null once the frame is evicted. */
+  GET_FRAME:     { req: { tabId: number; canvasId: number; frameId: number }; res: { frame: Frame; assets: Record<string, string> } | null };
+}
+
+export type RequestMessage = {
+  [K in keyof Requests]: { readonly type: K; readonly id: number; readonly payload: Requests[K]['req'] }
+}[keyof Requests];
+
 export type PanelToWorkerMessage =
   | DevToolsInitMessage
   | StartRecordingMessage
   | PauseRecordingMessage
   | HardResetMessage
-  | CommandSliceRequestMessage;
+  | PingMessage
+  | RequestMessage;
 
 // ─── Channel C: Background worker → DevTools panel (Port messages) ─────────
 
 /**
- * Full state snapshot of the subscribed tab, sent in response to DEVTOOLS_INIT
- * and after a HARD_RESET or the tab navigating (with empty arrays).
- *
- * Block batching: rather than sending every command, the worker sends the
- * *parsed* RenderBlock list. The panel renders blocks in its list view and
- * requests individual command slices only when the user scrubs the timeline.
- *
- * This keeps Port traffic O(blocks) not O(commands).
+ * State of the subscribed tab, sent in response to DEVTOOLS_INIT and after a
+ * HARD_RESET or the tab navigating. Frames are fetched one at a time with
+ * GET_FRAME; the panel never receives the whole history in one message.
  */
 export interface WorkerSnapshotMessage {
   readonly type: 'WORKER_SNAPSHOT';
   readonly payload: {
-    renderBlocks:     RenderBlock[];
-    commandCount:     number;
+    frameCount:       number;
+    /** True once whole oldest frames have been evicted. */
     bufferHasWrapped: boolean;
     recordingStatus:  RecordingStatus;
-    /** Every canvas the tab's page has recorded on (kept across HARD_RESET, cleared on navigation). */
-    canvases:         CanvasMeta[];
+    /** The worker was restarted (e.g. idle-killed) and lost this tab's earlier history. Cleared by reset or navigation. */
+    interrupted:      boolean;
   };
 }
 
@@ -176,31 +214,16 @@ export interface WorkerSnapshotMessage {
 export interface WorkerCountMessage {
   readonly type: 'WORKER_COUNT';
   readonly payload: {
-    commandCount:     number;
+    frameCount:       number;
     bufferHasWrapped: boolean;
   };
 }
 
-/**
- * Sent when the panel requests a command slice for timeline replay.
- * The worker extracts commands [startIndex, endIndex] from the circular buffer
- * and sends them in order. This is the only time raw commands cross the Port.
- *
- * Note: `startIndex` and `endIndex` are *logical* indices within the buffer
- * (0 = oldest live item), not CommandIndex ordinals.
- */
-export interface CommandSliceRequestMessage {
-  readonly type: 'REQUEST_COMMAND_SLICE';
-  readonly payload: { startLogical: number; endLogical: number };
-}
-
-export interface CommandSliceResponseMessage {
-  readonly type: 'COMMAND_SLICE';
-  readonly payload: {
-    commands: CanvasCommand[];
-    startLogical: number;
-    endLogical: number;
-  };
+/** Answer to a RequestMessage with the same id. */
+export interface ReplyMessage {
+  readonly type: 'REPLY';
+  readonly id: number;
+  readonly payload: unknown;
 }
 
 /** Status update following a Start/Pause/Reset action. */
@@ -212,5 +235,5 @@ export interface RecordingStatusMessage {
 export type WorkerToPanelMessage =
   | WorkerSnapshotMessage
   | WorkerCountMessage
-  | CommandSliceResponseMessage
+  | ReplyMessage
   | RecordingStatusMessage;

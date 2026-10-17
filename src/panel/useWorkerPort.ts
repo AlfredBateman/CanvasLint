@@ -7,36 +7,39 @@
  * ── Responsibilities ─────────────────────────────────────────────────────────
  * 1. Open the port when the panel mounts, announce with DEVTOOLS_INIT.
  * 2. Dispatch every incoming WorkerToPanelMessage to the Zustand store.
- * 3. Reconnect automatically on disconnect (service worker idle-kill).
- * 4. Expose a stable `sendToWorker` function — the only way components should
- *    write to the background (start/pause/reset, command slice requests).
- *
- * ── Why this is a hook, not a module-level singleton ─────────────────────────
- * The DevTools panel page can be torn down and remounted (e.g. user closes and
- * reopens DevTools). A hook bound to a React component's lifecycle correctly
- * closes the port on unmount and re-opens it on remount. A module-level port
- * would hold a stale reference after the panel page reloads.
+ * 3. Reconnect automatically on disconnect (worker stopped or restarted).
+ * 4. Expose `sendToWorker` (start/pause/reset) and `request` (LIST_CANVASES,
+ *    LIST_FRAMES, GET_FRAME), which resolves with the matching REPLY.
+ * 5. Ping every 20 s. Each port message resets the worker's 30 s idle timer
+ *    (Chrome 114+), so the worker and its history stay alive while the panel
+ *    is open (docs/DECISIONS.md).
  *
  * ── Reconnect strategy ───────────────────────────────────────────────────────
- * MV3 service workers are killed after ~30 s of inactivity. When the port
- * disconnects the hook schedules a reconnect attempt at increasing intervals
- * (250 ms → 500 → 1000 → … capped at 8 s). On reconnect it sends DEVTOOLS_INIT
- * again so the background resends a full WORKER_SNAPSHOT.
+ * When the port disconnects the hook schedules a reconnect attempt at
+ * increasing intervals (250 ms → 500 → 1000 → … capped at 8 s). On reconnect it
+ * sends DEVTOOLS_INIT again so the background resends a full WORKER_SNAPSHOT.
  */
 
 import { useEffect, useRef, useCallback } from 'react';
-import type React from 'react';
 import { usePanelStore } from './usePanelStore';
 import { createBackoff, type Backoff } from '../types/backoff';
-import type { PanelToWorkerMessage, WorkerToPanelMessage } from '../types/messages';
+import type { PanelToWorkerMessage, Requests, WorkerToPanelMessage } from '../types/messages';
+
+const PING_INTERVAL_MS = 20_000;
+
+export type Request = <K extends keyof Requests>(type: K, payload: Requests[K]['req']) => Promise<Requests[K]['res']>;
+
+interface Pending { resolve: (payload: never) => void; reject: (err: Error) => void }
 
 export function useWorkerPort(): {
   sendToWorker: (msg: PanelToWorkerMessage) => void;
-  portRef: React.RefObject<chrome.runtime.Port | null>;
+  request: Request;
 } {
   const portRef            = useRef<chrome.runtime.Port | null>(null);
   const backoffRef         = useRef<Backoff | null>(null);
   const isMountedRef       = useRef(true);
+  const pendingRef         = useRef(new Map<number, Pending>());
+  const nextIdRef          = useRef(0);
   if (backoffRef.current === null) backoffRef.current = createBackoff();
   const backoff = backoffRef.current;
 
@@ -47,7 +50,7 @@ export function useWorkerPort(): {
   const handleWorkerMessage = useCallback((m: WorkerToPanelMessage) => {
     switch (m.type) {
       case 'WORKER_SNAPSHOT':
-        actions.setConnected(chrome.devtools.inspectedWindow.tabId);
+        actions.setConnected();
         actions.applySnapshot(m.payload);
         break;
 
@@ -59,17 +62,24 @@ export function useWorkerPort(): {
         actions.setRecordingStatus(m.payload.status);
         break;
 
-      case 'COMMAND_SLICE':
-        // The replay engine subscribes directly to this via the port ref.
-        // We don't store raw command slices in Zustand — they're transient.
-        // The replay engine (useReplayEngine.ts) will handle this message.
+      case 'REPLY': {
+        const pending = pendingRef.current.get(m.id);
+        pendingRef.current.delete(m.id);
+        pending?.resolve(m.payload as never);
         break;
+      }
 
       default:
         // Exhaustiveness guard — log and ignore
         console.warn('[CanvasLint:Panel] Unknown worker message:', (m as { type: string }).type);
     }
   }, [actions]);
+
+  /** In-flight requests die with the port; the reconnect snapshot triggers fresh ones. */
+  const rejectPending = useCallback(() => {
+    for (const p of pendingRef.current.values()) p.reject(new Error('port disconnected'));
+    pendingRef.current.clear();
+  }, []);
 
   // ── Port lifecycle ────────────────────────────────────────────────────────
 
@@ -86,6 +96,7 @@ export function useWorkerPort(): {
       port.onDisconnect.addListener(() => {
         void chrome.runtime.lastError; // Suppress unchecked lastError warnings
         portRef.current = null;
+        rejectPending();
         actions.setDisconnected();
 
         if (isMountedRef.current) {
@@ -107,19 +118,7 @@ export function useWorkerPort(): {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handleWorkerMessage, actions]);
 
-  useEffect(() => {
-    isMountedRef.current = true;
-    openPort();
-
-    return () => {
-      isMountedRef.current = false;
-      backoff.cancel();
-      portRef.current?.disconnect();
-      portRef.current = null;
-    };
-  }, [openPort, backoff]);
-
-  // ── Stable send helper ────────────────────────────────────────────────────
+  // ── Stable send helpers ───────────────────────────────────────────────────
 
   /**
    * Sends a message to the background worker.
@@ -136,10 +135,36 @@ export function useWorkerPort(): {
     } catch (err) {
       console.warn('[CanvasLint:Panel] postMessage failed:', err);
       portRef.current = null;
+      rejectPending();
       actions.setDisconnected();
       backoff.scheduleReconnect(openPort);
     }
-  }, [actions, openPort, backoff]);
+  }, [actions, openPort, backoff, rejectPending]);
 
-  return { sendToWorker, portRef };
+  const request = useCallback(<K extends keyof Requests>(type: K, payload: Requests[K]['req']) =>
+    new Promise<Requests[K]['res']>((resolve, reject) => {
+      if (!portRef.current) { reject(new Error('port disconnected')); return; }
+      const id = nextIdRef.current++;
+      pendingRef.current.set(id, { resolve: resolve as (p: never) => void, reject });
+      sendToWorker({ type, id, payload } as PanelToWorkerMessage);
+    }), [sendToWorker]) as Request;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    openPort();
+    const ping = setInterval(() => {
+      try { portRef.current?.postMessage({ type: 'PING' } satisfies PanelToWorkerMessage); } catch { /* reconnect handles it */ }
+    }, PING_INTERVAL_MS);
+
+    return () => {
+      isMountedRef.current = false;
+      clearInterval(ping);
+      backoff.cancel();
+      rejectPending();
+      portRef.current?.disconnect();
+      portRef.current = null;
+    };
+  }, [openPort, backoff, rejectPending]);
+
+  return { sendToWorker, request };
 }

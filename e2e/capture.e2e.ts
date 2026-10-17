@@ -34,9 +34,11 @@ test('commands drawn after page idle are captured', async ({ context, baseUrl, w
 test('B3: a page draw is visible to the panel without reopening it', async ({ context, baseUrl, openPanel, tabId }) => {
   const page = await openCanvasPage(context, `${baseUrl}/test.html`);
   const panel = await openPanel(await tabId(page));
-  await expect(panel.locator('.timeline-bar__step')).toBeVisible(); // panel mounted, count 0
+  await expect(panel.locator('.timeline-bar__step')).toBeVisible(); // panel mounted, nothing captured
   await draw(page, N);
-  await expect(panel.locator('.timeline-bar__total')).toHaveText('/ 0010 cmd', { timeout: 5_000 });
+  // Live mode loads the newest frame: the N commands drawn in one task.
+  await expect(panel.locator('.command-item')).toHaveCount(N, { timeout: 5_000 });
+  await expect(panel.locator('.timeline-bar__total')).toHaveText('/ 0001 frm');
 });
 
 test("B5: a tab navigating does not wipe another tab's capture", async ({ context, baseUrl, workerState, openPanel, tabId }) => {
@@ -55,7 +57,7 @@ test("B5: a tab navigating does not wipe another tab's capture", async ({ contex
   await expect.poll(async () => (await workerState(b)).commandCount).toBe(1);
   expect((await workerState(a)).commandCount).toBe(N);
   // A's panel never saw B's commands.
-  await expect(panelA.locator('.timeline-bar__total')).toHaveText('/ 0010 cmd');
+  await expect(panelA.locator('.command-item')).toHaveCount(N);
 });
 
 test('S1: pause stops the page posting; reset clears without stopping capture', async ({ context, baseUrl, workerState, openPanel, tabId }) => {
@@ -126,14 +128,14 @@ test('S3/O6: a synchronous draw at page load is captured, with canvas metadata',
 
   await expect.poll(async () => (await workerState(page)).commandCount).toBe(7);
   const { commands, canvases } = await workerState(page);
-  expect(commands.map((c) => [c.method, c.canvasId, c.readOnly ?? false])).toEqual([
-    ['fillRect', 0, false],
-    ['roundRect', 0, false],
-    ['set:filter', 0, false],
-    ['set:letterSpacing', 0, false],
-    ['measureText', 0, true],
-    ['getImageData', 0, true],
-    ['fillRect', 1, false],
+  expect(commands.map((c) => [c.method, c.canvasId])).toEqual([
+    ['fillRect', 0],
+    ['roundRect', 0],
+    ['set:filter', 0],
+    ['set:letterSpacing', 0],
+    ['measureText', 0],
+    ['getImageData', 0],
+    ['fillRect', 1],
   ]);
   expect(canvases).toEqual([
     {
@@ -159,4 +161,51 @@ test("S3/O2: capture works on a page with a strict CSP (script-src 'none', Trust
   expect(await page.evaluate(() => { try { document.createElement('script').src = 'x.js'; return true; } catch { return false; } })).toBe(false);
   await draw(page, N);
   await expect.poll(async () => (await workerState(page)).commandCount).toBe(N);
+});
+
+test('frames: one per canvas per animation frame; an eager flush stays in its frame', async ({ context, baseUrl, workerState }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  await page.evaluate(async () => {
+    const a = document.querySelector('canvas')!.getContext('2d')!;
+    const b = new OffscreenCanvas(10, 10).getContext('2d')!;
+    for (let i = 0; i < 600; i++) a.fillRect(i, 0, 1, 1); // crosses the 500-command eager flush
+    b.fillRect(0, 0, 1, 1);
+    await new Promise(requestAnimationFrame);
+    for (let i = 0; i < 3; i++) a.fillRect(i, 0, 1, 1);
+  });
+  await expect.poll(async () => (await workerState(page)).commandCount).toBe(604);
+  const { frames } = await workerState(page);
+  expect(frames.map((f) => [f.canvasId, f.id, f.commands.length])).toEqual([[0, 0, 600], [0, 1, 3], [1, 0, 1]]);
+});
+
+test('worker restart: lost history is reported as interrupted until reset', async ({ context, baseUrl, workerState, openPanel, tabId, stopWorker }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  await draw(page, N);
+  await expect.poll(async () => (await workerState(page)).commandCount).toBe(N);
+  expect((await workerState(page)).interrupted).toBe(false);
+
+  await stopWorker(); // what Chrome does after 30 s without events
+  const panel = await openPanel(await tabId(page)); // DevTools opened afterwards
+  await expect(panel.locator('.notice')).toContainText('Capture was interrupted');
+  const lost = await workerState(page);
+  expect([lost.interrupted, lost.commandCount]).toEqual([true, 0]);
+
+  // Capture carries on into the new worker; the notice stays.
+  await draw(page, 3);
+  await expect(panel.locator('.command-item')).toHaveCount(3);
+  await expect(panel.locator('.notice')).toBeVisible();
+
+  await panel.getByRole('button', { name: /Hard reset/ }).click();
+  await expect(panel.locator('.notice')).toBeHidden();
+  expect((await workerState(page)).interrupted).toBe(false);
+});
+
+test('worker restart while the panel is open: it reconnects and shows the notice', async ({ context, baseUrl, openPanel, tabId, stopWorker }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  const panel = await openPanel(await tabId(page));
+  await draw(page, N);
+  await expect(panel.locator('.command-item')).toHaveCount(N);
+  await stopWorker();
+  await expect(panel.locator('.notice')).toContainText('Capture was interrupted');
+  await expect(panel.locator('.command-item')).toHaveCount(0);
 });

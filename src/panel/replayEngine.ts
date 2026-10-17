@@ -4,26 +4,25 @@
  * Pure (non-React) replay executor — the deterministic command player.
  *
  * ── What "deterministic replay" means here ───────────────────────────────────
- * To show the canvas state at step N, we:
+ * To show one frame at step N, we:
  *   1. Clear the replay canvas.
  *   2. Reset the 2D context to default state (same as a freshly-created canvas).
- *   3. Execute commands 0 … N in emission order.
+ *   3. Execute the frame's commands 0 … N in emission order.
+ * State set in earlier frames (transform, styles) is not carried over.
  *
  * This correctly reconstructs the pixel output at any point because Canvas 2D
  * is an immediate-mode API with no retained scene graph — every visible pixel
  * is the product of the command stream that produced it.
  *
  * ── Asset resolution ─────────────────────────────────────────────────────────
- * drawImage commands carry a SerializedRef whose `data` field holds the image
- * src URL (captured from HTMLImageElement.src at intercept time).
+ * drawImage commands carry a SerializedRef; the frame's `assets` map its refId
+ * to the image src URL (captured from HTMLImageElement.src at intercept time).
  * We maintain an in-memory image cache (URL → HTMLImageElement) and resolve
  * each ref before executing. On cache miss we start a load and fall through
  * to a placeholder rectangle so replay is never blocked.
  *
  * ── Performance ──────────────────────────────────────────────────────────────
- * Executing N commands is O(N). For the 10,000-command buffer limit:
- * - At typical canvas complexity (~100 cmds per frame / 60fps) N≤10,000 executes
- *   in well under 1ms on modern hardware.
+ * Executing N commands is O(N), and N is one frame's commands.
  * - We execute on the calling microtask (no workers, no setTimeout) so jank
  *   appears as a blocked frame rather than a visual glitch between frames.
  * - A dedicated OffscreenCanvas path is a future optimisation (requires the
@@ -32,15 +31,18 @@
  * ── SerializedRef handling ───────────────────────────────────────────────────
  * Complex objects (CanvasGradient, Path2D) cannot cross the port boundary.
  * For these we skip the draw call and emit a ReplayWarning.
- * Image URLs (SerializedRef.data is a URL string) are resolved to
- * HTMLImageElements via the async cache.
+ * Image URLs (the frame's assets) are resolved to HTMLImageElements via the
+ * async cache.
  *
  * This file exports:
  *   createReplayEngine(ctx)   → ReplayEngine instance
  *   interface ReplayEngine    (execute, setCanvas, onWarning)
  */
 
-import type { CanvasCommand, SerializedRef } from '../types/canvas-commands';
+import { READ_ONLY_METHODS, type CanvasCommand, type SerializedRef } from '../types/canvas-commands';
+
+/** refId → data (image src) for the refs of the frame being replayed. */
+type Assets = Record<string, string>;
 
 // ─── Warning output ───────────────────────────────────────────────────────────
 
@@ -89,14 +91,16 @@ function resolveRef(
   ref: SerializedRef,
   issues: ReplayIssue[],
   cmdIndex: number,
+  assets: Assets,
 ): HTMLImageElement | null {
-  // Images/videos: we stored the src URL in ref.data at capture time
-  if (ref.data && (ref.originalType === 'HTMLImageElement' || ref.originalType === 'HTMLVideoElement')) {
-    const img = loadImage(ref.data);
+  // Images/videos: the src URL captured at intercept time
+  const data = assets[ref.refId];
+  if (data && (ref.originalType === 'HTMLImageElement' || ref.originalType === 'HTMLVideoElement')) {
+    const img = loadImage(data);
     if (!img) {
       issues.push({
         kind:    'async-asset',
-        message: `Image not yet loaded: ${ref.data}`,
+        message: `Image not yet loaded: ${data}`,
         atIndex: cmdIndex,
       });
       return null;
@@ -185,9 +189,10 @@ function executeCommand(
   ctx:     CanvasRenderingContext2D,
   cmd:     CanvasCommand,
   issues:  ReplayIssue[],
+  idx:     number,
+  assets:  Assets,
 ): boolean {
-  const idx = cmd.index;
-  if (cmd.readOnly) return true; // nothing to replay
+  if (READ_ONLY_METHODS.has(cmd.method)) return true; // nothing to replay
 
   switch (cmd.method) {
     // ── Path construction ────────────────────────────────────────────────
@@ -234,21 +239,21 @@ function executeCommand(
     // ── drawImage (three arities) ────────────────────────────────────────
     case 'drawImage:3': {
       const [imgRef, dx, dy] = cmd.args;
-      const img = resolveRef(imgRef, issues, idx);
+      const img = resolveRef(imgRef, issues, idx, assets);
       if (!img) return false;
       ctx.drawImage(img, dx, dy);
       break;
     }
     case 'drawImage:5': {
       const [imgRef, dx, dy, dw, dh] = cmd.args;
-      const img = resolveRef(imgRef, issues, idx);
+      const img = resolveRef(imgRef, issues, idx, assets);
       if (!img) return false;
       ctx.drawImage(img, dx, dy, dw, dh);
       break;
     }
     case 'drawImage:9': {
       const [imgRef, sx, sy, sw, sh, dx, dy, dw, dh] = cmd.args;
-      const img = resolveRef(imgRef, issues, idx);
+      const img = resolveRef(imgRef, issues, idx, assets);
       if (!img) return false;
       ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
       break;
@@ -340,13 +345,15 @@ export interface ReplayResult {
  * Replays `commands[0..endIndex]` onto `ctx`.
  *
  * @param ctx        The replay canvas 2D context.
- * @param commands   Array of commands in logical emission order (oldest first).
+ * @param commands   One frame's commands, in emission order.
  * @param endIndex   Inclusive upper bound. Pass `commands.length - 1` for full replay.
+ * @param assets     The frame's refId → data map.
  */
 export function replayCommands(
   ctx:      CanvasRenderingContext2D,
   commands: CanvasCommand[],
   endIndex: number,
+  assets:   Assets,
 ): ReplayResult {
   const t0     = performance.now();
   const issues: ReplayIssue[] = [];
@@ -360,14 +367,14 @@ export function replayCommands(
 
   for (let i = 0; i <= limit; i++) {
     try {
-      const ok = executeCommand(ctx, commands[i], issues);
+      const ok = executeCommand(ctx, commands[i], issues, i, assets);
       if (ok) executed++; else skipped++;
     } catch (err) {
-      console.warn(`[CanvasLint] replay: skipping command at ${commands[i].index} (${commands[i].method})`, err);
+      console.warn(`[CanvasLint] replay: skipping command at ${i} (${commands[i].method})`, err);
       issues.push({
         kind:    'unknown-command',
         message: `${commands[i].method} threw during replay and was skipped: ${err}`,
-        atIndex: commands[i].index,
+        atIndex: i,
       });
       skipped++;
     }

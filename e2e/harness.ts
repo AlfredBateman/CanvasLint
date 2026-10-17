@@ -16,13 +16,16 @@ const DIST = path.join(ROOT, 'dist');
 const PAGE_DIRS = [path.join(ROOT, 'e2e', 'pages'), path.join(ROOT, 'demo')];
 
 export interface WorkerState {
-  renderBlocks: unknown[];
-  commandCount: number;
+  frameCount: number;
   bufferHasWrapped: boolean;
   recordingStatus: string;
+  interrupted: boolean;
   canvases: Record<string, unknown>[];
-  /** The whole buffer, oldest first (one REQUEST_COMMAND_SLICE). */
-  commands: { method: string; canvasId: number; readOnly?: true }[];
+  /** Every frame, canvas by canvas, oldest first (LIST_CANVASES, LIST_FRAMES, one GET_FRAME each). */
+  frames: { id: number; canvasId: number; commands: { method: string }[] }[];
+  /** All frames' commands in that order, tagged with their canvas. */
+  commands: { method: string; canvasId: number }[];
+  commandCount: number;
 }
 
 interface Fixtures {
@@ -34,6 +37,8 @@ interface Fixtures {
   workerState: (page: Page) => Promise<WorkerState>;
   /** Loads the real panel page with chrome.devtools stubbed to inspect `inspectedTabId`. */
   openPanel: (inspectedTabId: number) => Promise<Page>;
+  /** Stops the extension's service worker, as Chrome does when it idles out (ServiceWorker.stopAllWorkers). */
+  stopWorker: () => Promise<void>;
 }
 
 interface InternalFixtures {
@@ -107,24 +112,44 @@ export const test = base.extend<Fixtures & InternalFixtures>({
   workerState: async ({ extPage, tabId }, use) => {
     await use(async (page) => {
       const id = await tabId(page);
-      return (await extPage()).evaluate(
-        (tab) =>
-          new Promise<WorkerState>((resolve) => {
-            const port = chrome.runtime.connect({ name: 'devtools' });
-            let snapshot: Omit<WorkerState, 'commands'>;
-            port.onMessage.addListener((m) => {
-              if (m.type === 'WORKER_SNAPSHOT') {
-                snapshot = m.payload;
-                port.postMessage({ type: 'REQUEST_COMMAND_SLICE', payload: { startLogical: 0, endLogical: snapshot.commandCount - 1 } });
-              } else if (m.type === 'COMMAND_SLICE') {
-                port.disconnect();
-                resolve({ ...snapshot, commands: m.payload.commands });
-              }
-            });
-            port.postMessage({ type: 'DEVTOOLS_INIT', payload: { tabId: tab } });
-          }),
-        id,
-      );
+      return (await extPage()).evaluate(async (tab) => {
+        const port = chrome.runtime.connect({ name: 'devtools' });
+        const replies = new Map<number, (payload: any) => void>();
+        let nextId = 0;
+        let onSnapshot!: (payload: any) => void;
+        const snapshot = new Promise<any>((r) => { onSnapshot = r; });
+        port.onMessage.addListener((m) => {
+          if (m.type === 'WORKER_SNAPSHOT') onSnapshot(m.payload);
+          if (m.type === 'REPLY') replies.get(m.id)?.(m.payload);
+        });
+        const request = (type: string, payload: object) => new Promise<any>((resolve) => {
+          const reqId = nextId++;
+          replies.set(reqId, resolve);
+          port.postMessage({ type, id: reqId, payload: { tabId: tab, ...payload } });
+        });
+        port.postMessage({ type: 'DEVTOOLS_INIT', payload: { tabId: tab } });
+        const state = await snapshot;
+        const canvases = await request('LIST_CANVASES', {});
+        const frames = [];
+        for (const { canvasId } of canvases) {
+          const range = await request('LIST_FRAMES', { canvasId });
+          for (let frameId = range?.firstId ?? 0; range && frameId <= range.lastId; frameId++) {
+            frames.push((await request('GET_FRAME', { canvasId, frameId })).frame);
+          }
+        }
+        port.disconnect();
+        const commands = frames.flatMap((f) => f.commands.map((c: { method: string }) => ({ method: c.method, canvasId: f.canvasId })));
+        return { ...state, canvases, frames, commands, commandCount: commands.length } as WorkerState;
+      }, id);
+    });
+  },
+
+  stopWorker: async ({ context, extPage }, use) => {
+    await use(async () => {
+      const cdp = await context.newCDPSession(await extPage());
+      await cdp.send('ServiceWorker.enable');
+      await cdp.send('ServiceWorker.stopAllWorkers');
+      await cdp.detach();
     });
   },
 

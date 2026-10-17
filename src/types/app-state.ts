@@ -6,12 +6,10 @@
  * (usePanelStore.ts); this file no longer defines a parallel reducer model.
  */
 
-import type { CommandIndex } from './canvas-commands';
-
 export type RecordingStatus =
   | 'idle'        // Extension loaded, not yet recording
   | 'recording'   // Actively intercepting Canvas calls
-  | 'paused'      // Temporarily paused; buffer retained
+  | 'paused'      // Temporarily paused; history retained
   | 'error';      // Injection or connection failure
 
 export type ConnectionStatus =
@@ -27,9 +25,9 @@ export interface ReplayWarning {
   readonly kind:
     | 'unresolved-ref'    // A SerializedRef could not be resolved (GC'd or cross-origin)
     | 'state-stack-drift' // Unbalanced save/restore detected
-    | 'buffer-full'       // Circular buffer wrapped; oldest commands dropped
+    | 'buffer-full'       // History full; oldest frames dropped
     | 'async-asset';      // drawImage/font asset not yet cached
   readonly message: string;
-  /** CommandIndex of the command that triggered the warning. */
-  readonly atIndex: CommandIndex;
+  /** Frame-relative index of the command that triggered the warning. */
+  readonly atIndex: number;
 }

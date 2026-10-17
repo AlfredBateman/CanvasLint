@@ -46,13 +46,6 @@
 export type Timestamp = number;
 
 /**
- * 0-based ordinal position of this command within the logical capture session.
- * Persists across circular-buffer wraps (never resets) so the timeline always
- * increases monotonically.
- */
-export type CommandIndex = number;
-
-/**
  * Opaque reference token for non-serialisable objects (CanvasGradient,
  * CanvasPattern, Path2D, ImageData, HTMLImageElement, etc.).
  *
@@ -65,7 +58,7 @@ export interface SerializedRef {
   readonly __type: 'SerializedRef';
   readonly refId: string; // UUID v4
   readonly originalType: string; // e.g. "CanvasGradient" | "ImageData"
-  readonly data?: string; // e.g. image.src so DevTools can load the asset
+  readonly data?: string; // e.g. image.src so DevTools can load the asset; the worker keeps it once per refId
 }
 
 export type SerializedStyle = string | SerializedRef; // color string or gradient/pattern ref
@@ -81,17 +74,6 @@ export interface SerializedDOMMatrix {
 interface CommandBase {
   /** Discriminant — the exact method name or `set:<prop>` for property writes. */
   readonly method: string;
-  /** Capture-time performance.now() value. */
-  readonly timestamp: Timestamp;
-  /** Monotonically increasing ordinal within the current recording session. */
-  readonly index: CommandIndex;
-  /**
-   * Stable per-page id of the canvas (HTMLCanvasElement or OffscreenCanvas),
-   * assigned on its first recorded command; its CANVAS_META carries the same id.
-   */
-  readonly canvasId: number;
-  /** Set on read-only calls (measureText, getImageData, …): recorded for lint, skipped by replay. */
-  readonly readOnly?: true;
 }
 
 // ─── Path construction ─────────────────────────────────────────────────────
@@ -190,7 +172,7 @@ export type PathCommand =
   | BezierCurveToCommand | QuadraticCurveToCommand | ArcCommand | ArcToCommand
   | EllipseCommand | RectCommand;
 
-/** All commands that terminates an open path (used by the grouping parser). */
+/** fill / stroke. */
 export type PathTerminatorCommand = FillCommand | StrokeCommand;
 
 /** All commands that rasterise pixels (path terminators + direct rect/text/image draws). */
@@ -235,20 +217,19 @@ export type CanvasCommand =
 /** Extract the method string literal type from a command variant. */
 export type CanvasCommandMethod = CanvasCommand['method'];
 
-// ─── Method name sets (runtime constants mirroring the union) ─────────────
+/** A command as the page sends it: also stamped with its canvas and capture time. */
+export type CapturedCommand = CanvasCommand & {
+  /**
+   * Stable per-page id of the canvas (HTMLCanvasElement or OffscreenCanvas),
+   * assigned on its first recorded command; its CANVAS_META carries the same id.
+   */
+  readonly canvasId: number;
+  readonly timestamp: Timestamp;
+};
 
-/** Methods that open a new path segment. Used by the grouping parser. */
-export const PATH_OPENER_METHODS = new Set<CanvasCommandMethod>(['beginPath']);
-
-/** Methods that close/rasterise a path. Used by the grouping parser. */
-export const PATH_TERMINATOR_METHODS = new Set<CanvasCommandMethod>([
-  'fill', 'stroke',
-]);
-
-/** Methods that rasterise without an explicit beginPath. */
-export const DIRECT_PAINT_METHODS = new Set<CanvasCommandMethod>([
-  'fillRect', 'strokeRect', 'clearRect',
-  'fillText', 'strokeText',
-  'drawImage:3', 'drawImage:5', 'drawImage:9',
-  'putImageData',
+/** Methods that read without changing the context or its pixels: recorded (for lint), skipped by replay. */
+export const READ_ONLY_METHODS: ReadonlySet<string> = new Set([
+  'createConicGradient', 'createImageData', 'createLinearGradient', 'createPattern',
+  'createRadialGradient', 'getContextAttributes', 'getImageData', 'getLineDash',
+  'getTransform', 'isContextLost', 'isPointInPath', 'isPointInStroke', 'measureText',
 ]);

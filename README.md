@@ -75,14 +75,15 @@ content/index.js (isolated world, every top-level page)
    │  long-lived port ('content-relay'); sends PAGE_NAVIGATED on unload
    ▼
 background/index.js (MV3 service worker)
-   │  one 10,000-slot ring buffer, shared across all tabs
-   │  answers REQUEST_COMMAND_SLICE with commands[0..N]
+   │  per tab: frames (one canvas, one animation frame each), oldest evicted
+   │  past 10,000 frames or ~32 MiB; answers LIST_CANVASES / LIST_FRAMES /
+   │  GET_FRAME
    ▼
 panel (React + Zustand, DevTools tab)
-   │  timeline slider → REQUEST_COMMAND_SLICE → replayEngine.replayCommands
+   │  timeline slider picks a frame → GET_FRAME; the command list picks a step
    ▼
-replay canvas: reset context → execute commands 0..N via a switch;
-unresolvable refs (e.g. an unloaded image) are skipped with a warning
+replay canvas: reset context → execute the frame's commands 0..N via a
+switch; unresolvable refs (e.g. an unloaded image) are skipped with a warning
 ```
 
 `inject/index.ts` is a `"world": "MAIN"` content script at `document_start`, so
@@ -124,34 +125,17 @@ for the replay side to reconstruct something close to the original call.
 
 ## Known limitations
 
-This is mid-build. The capture pipeline, ring buffer, and basic replay work;
-several things built on top of them don't yet:
+This is mid-build. Capture, the per-tab frame history, and basic replay work;
+the gaps that remain:
 
-- **No render-block parser.** The "Block List" and "State Inspector" panel
-  sections are permanently empty, and the timeline has no block tick marks.
-  There's a type-level design for this (`src/types/render-blocks.ts`) but no
-  code ever calls into it — commands are recorded but never grouped.
-- **The panel doesn't learn about new commands live.** The live-update
-  channel only fires when there are new render blocks to send, which never
-  happens (see above). In practice this means the command counter and
-  timeline only update when the panel reconnects, not while you're watching a
-  page draw.
-- **One capture buffer shared across every open tab.** The ring buffer isn't
-  keyed by tab, so a panel open on tab A can receive tab B's commands, and any
-  tab navigating clears the buffer for all of them.
-- **Pause/Resume/Reset don't reach the page.** The worker sends these as
-  `chrome.tabs.sendMessage`, but the content script only listens on its relay
-  port, so none of the three controls currently change what's being captured.
+- **History lives in the service worker.** Chrome stops an idle worker after
+  30 s. An open panel keeps it alive, but a capture made with DevTools closed
+  is lost once the tab has stopped drawing for 30 s; the panel then says
+  "capture was interrupted" (see [docs/DECISIONS.md](docs/DECISIONS.md)).
+- **A frame replays from a fresh context.** State set in earlier frames
+  (transform, styles) is not carried into the replay.
 
-A few smaller known gaps: draws made before the injection script attaches
-(synchronous draws at page load) aren't captured; `Path2D` fill/stroke/clip
-replays against whatever the *current* path happens to be rather than the
-path that was actually passed in; and only one canvas's worth of commands is
-ever replayed even if a page has several.
-
-## What's next
-
-The render-block parser, per-tab buffers, and moving injection to a
-`world: "MAIN"` content script at `document_start` (removes the lazy
-`<script src>` injection entirely and fixes the load-time capture gap) are
-the three biggest next steps.
+A few smaller known gaps: `Path2D` fill/stroke/clip replays against whatever
+the *current* path happens to be rather than the path that was actually
+passed in, and the replay canvas is sized to the panel, not the page's canvas.
+The full list is in [docs/LEDGER.md](docs/LEDGER.md).

@@ -1,37 +1,35 @@
 /**
  * PanelApp.tsx — assembles the full panel layout.
  *
- * Layout (CSS grid 3 rows):
+ * Layout (CSS grid rows):
  *   Row 1: PanelHeader
- *   Row 2: TimelineSlider
- *   Row 3: [BlockList | ReplayCanvas + StateInspector]  (3-column sub-grid)
+ *   Row 2: "capture was interrupted" notice (only when the worker lost history)
+ *   Row 3: TimelineSlider (frames of the selected canvas)
+ *   Row 4: [canvas + CommandList | ReplayCanvas]
  */
 
 import { useCallback } from 'react';
 import { useWorkerPort }   from './useWorkerPort';
-import {
-  usePanelStore,
-  selectConnectionStatus,
-  selectRecordingStatus,
-  selectWarnings,
-  selectActions,
-} from './usePanelStore';
+import { useFrames }       from './useFrames';
+import { usePanelStore, selectActions } from './usePanelStore';
 import { PanelHeader }    from './components/PanelHeader';
 import { TimelineSlider } from './components/TimelineSlider';
-import { BlockList }      from './components/BlockList';
+import { CommandList }    from './components/CommandList';
 import { ReplayCanvas }   from './components/ReplayCanvas';
-import { StateInspector } from './components/StateInspector';
-import { EmptyState }     from './components/EmptyState';
 
 export function PanelApp() {
-  const { sendToWorker, portRef } = useWorkerPort();
+  const { sendToWorker, request } = useWorkerPort();
+  useFrames(request);
 
-  const connectionStatus  = usePanelStore(selectConnectionStatus);
-  const recordingStatus   = usePanelStore(selectRecordingStatus);
-  const warnings          = usePanelStore(selectWarnings);
-  const renderBlocks      = usePanelStore((s) => s.renderBlocks);
+  const connectionStatus  = usePanelStore((s) => s.status);
+  const recordingStatus   = usePanelStore((s) => s.recordingStatus);
+  const warnings          = usePanelStore((s) => s.warnings);
   const bufferHasWrapped  = usePanelStore((s) => s.bufferHasWrapped);
-  const { hardReset }     = usePanelStore(selectActions);
+  const interrupted       = usePanelStore((s) => s.interrupted);
+  const canvases          = usePanelStore((s) => s.canvases);
+  const canvasId          = usePanelStore((s) => s.canvasId);
+  const commandCount      = usePanelStore((s) => s.frame?.frame.commands.length ?? 0);
+  const { hardReset, selectCanvas } = usePanelStore(selectActions);
 
   const handleToggleRecording = useCallback(() => {
     if (recordingStatus === 'recording') {
@@ -51,7 +49,6 @@ export function PanelApp() {
 
   const warningCount = warnings.filter((w) => w.kind !== 'buffer-full').length
     + (bufferHasWrapped ? 1 : 0);
-  const hasContent   = renderBlocks.length > 0;
 
   return (
     <div className="panel-root" data-connection={connectionStatus}>
@@ -67,40 +64,44 @@ export function PanelApp() {
         bufferHasWrapped={bufferHasWrapped}
       />
 
-      {/* Row 2 — Timeline scrubber */}
+      {/* Row 2 — lost history */}
+      {interrupted ? (
+        <div className="notice" role="status">
+          Capture was interrupted: Chrome stopped the extension's background worker and the frames
+          recorded before that are gone. New frames are captured as usual. Reload the page to record
+          it from the start; Reset dismisses this notice.
+        </div>
+      ) : null}
+
+      {/* Row 3 — Frame scrubber */}
       <TimelineSlider />
 
-      {/* Row 3 — main content */}
+      {/* Row 4 — main content */}
       <main className="panel-main">
-        {/* Col 1: block list sidebar */}
-        <section className="pane" aria-label="Render blocks">
+        <section className="pane" aria-label="Frame commands">
           <div className="pane__header">
-            <span>Render blocks</span>
-            <span className="pane__meta">{renderBlocks.length}</span>
+            {canvases.length > 1 ? (
+              <select
+                className="pane__select"
+                aria-label="Canvas"
+                value={canvasId ?? ''}
+                onChange={(e) => selectCanvas(Number(e.target.value))}
+              >
+                {canvases.map((c) => (
+                  <option key={c.canvasId} value={c.canvasId}>
+                    canvas {c.canvasId} · {c.width}×{c.height}
+                  </option>
+                ))}
+              </select>
+            ) : <span>Commands</span>}
+            <span className="pane__meta">{commandCount}</span>
           </div>
-          {hasContent ? <BlockList /> : (
-            <EmptyState>
-              Commands are captured and replayable from the timeline, but no
-              parser groups them into render blocks yet, so this list stays empty.
-            </EmptyState>
-          )}
+          <CommandList />
         </section>
 
-        {/* Col 2: replay canvas */}
         <section className="pane" aria-label="Replay canvas">
           <div className="pane__header">Replay canvas</div>
-          <ReplayCanvas portRef={portRef} />
-        </section>
-
-        {/* Col 3: state inspector */}
-        <section className="pane" aria-label="Context state">
-          <div className="pane__header">Context state</div>
-          {hasContent ? <StateInspector /> : (
-            <EmptyState>
-              Context-state snapshots are attached to render blocks. With no
-              block parser, there is no snapshot to inspect.
-            </EmptyState>
-          )}
+          <ReplayCanvas />
         </section>
       </main>
     </div>

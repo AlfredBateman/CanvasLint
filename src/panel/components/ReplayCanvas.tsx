@@ -1,44 +1,30 @@
 /**
  * ReplayCanvas.tsx
  *
- * The secondary canvas element displayed in the DevTools panel.
- * Renders the reconstructed state for the timeline cursor position.
+ * The secondary canvas element displayed in the DevTools panel. Replays the
+ * loaded frame (up to the command cursor) whenever either changes, or the
+ * container is resized (resizing clears the bitmap).
  *
  * ── Sizing strategy ───────────────────────────────────────────────────────────
  * We track the container's ResizeObserver and keep the canvas element sized
  * to fill it. The `width`/`height` attributes (bitmap dimensions) are set to
  * the container's clientWidth × clientHeight in CSS pixels. This means the
  * replay shows at panel resolution, not the captured page's canvas resolution.
- * A future improvement would let the user toggle between "fit" and "1:1" modes.
- *
- * ── Live mode overlay ─────────────────────────────────────────────────────────
- * When cursor is null (live mode) the canvas is empty and we say how many
- * commands can be replayed. While replaying, an "executing" tag shows.
  */
 
-import { useRef, useEffect } from 'react';
-import { useReplayEngine }  from '../useReplayEngine';
-import {
-  usePanelStore,
-  selectTimelineCursor,
-  selectIsReplaying,
-  selectCommandCount,
-} from '../usePanelStore';
+import { useRef, useEffect, useState } from 'react';
+import { usePanelStore, selectActions } from '../usePanelStore';
+import { replayCommands } from '../replayEngine';
 
-interface ReplayCanvasProps {
-  portRef: React.RefObject<chrome.runtime.Port | null>;
-}
-
-export function ReplayCanvas({ portRef }: ReplayCanvasProps) {
+export function ReplayCanvas() {
   const canvasRef    = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const [resizes, setResizes] = useState(0);
 
-  const cursor      = usePanelStore(selectTimelineCursor);
-  const isReplaying = usePanelStore(selectIsReplaying);
-  const commandCount = usePanelStore(selectCommandCount);
-
-  // Wire the replay engine — it subscribes to cursor changes and drives the canvas
-  useReplayEngine(canvasRef, portRef);
+  const loaded        = usePanelStore((s) => s.frame);
+  const commandCursor = usePanelStore((s) => s.commandCursor);
+  const frameCount    = usePanelStore((s) => s.frameCount);
+  const { setWarnings } = usePanelStore(selectActions);
 
   // ResizeObserver: keep canvas bitmap size in sync with container
   useEffect(() => {
@@ -53,13 +39,33 @@ export function ReplayCanvas({ portRef }: ReplayCanvasProps) {
       // Scale ctx so coordinate space matches CSS pixels
       const ctx = canvas.getContext('2d');
       if (ctx) ctx.scale(devicePixelRatio, devicePixelRatio);
+      setResizes((n) => n + 1);
     });
 
     ro.observe(container);
     return () => ro.disconnect();
   }, []);
 
-  const isLive = cursor === null;
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx    = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+    if (!loaded) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      setWarnings([]);
+      return;
+    }
+    const { commands } = loaded.frame;
+    const result = replayCommands(ctx, commands, commandCursor ?? commands.length - 1, loaded.assets);
+    setWarnings(result.issues.map((issue) => ({
+      kind:    issue.kind === 'unknown-command' ? 'unresolved-ref' : issue.kind,
+      message: issue.message,
+      atIndex: issue.atIndex,
+    })));
+    if (result.durationMs > 100) {
+      console.warn(`[CanvasLint:Replay] Slow replay: ${result.durationMs.toFixed(1)}ms for ${result.executed} commands`);
+    }
+  }, [loaded, commandCursor, resizes, setWarnings]);
 
   return (
     <div ref={containerRef} className="replay-canvas-container">
@@ -70,26 +76,11 @@ export function ReplayCanvas({ portRef }: ReplayCanvasProps) {
         role="img"
       />
 
-      {/* Live mode: nothing replayed yet — the canvas is intentionally blank */}
-      {isLive && (
+      {!loaded && (
         <div className="replay-canvas__overlay" aria-hidden="true">
-          {commandCount === 0 ? (
-            <>
-              <strong>No commands captured</strong>
-              <span>Record, then draw on the inspected page.</span>
-            </>
-          ) : (
-            <>
-              <strong>{commandCount} commands captured</strong>
-              <span>Scrub the timeline to re-execute them from command 0.</span>
-            </>
-          )}
+          <strong>{frameCount === 0 ? 'No frames captured' : 'No frame loaded'}</strong>
+          <span>{frameCount === 0 ? 'Record, then draw on the inspected page.' : 'Pick a canvas with frames.'}</span>
         </div>
-      )}
-
-      {/* Replay in progress */}
-      {isReplaying && (
-        <span className="replay-canvas__busy" aria-live="polite">[ executing ]</span>
       )}
     </div>
   );
