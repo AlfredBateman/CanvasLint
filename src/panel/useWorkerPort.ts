@@ -28,11 +28,7 @@ import { useEffect, useRef, useCallback } from 'react';
 import type React from 'react';
 import { usePanelStore } from './usePanelStore';
 import { createBackoff, type Backoff } from '../types/backoff';
-import type {
-  PanelToWorkerMessage,
-  WorkerToPanelMessage,
-  PortMessage,
-} from '../types/messages';
+import type { PanelToWorkerMessage, WorkerToPanelMessage } from '../types/messages';
 
 export function useWorkerPort(): {
   sendToWorker: (msg: PanelToWorkerMessage) => void;
@@ -48,26 +44,19 @@ export function useWorkerPort(): {
 
   // ── Message dispatcher ────────────────────────────────────────────────────
 
-  const handleWorkerMessage = useCallback((message: PortMessage) => {
-    // Narrow to messages the worker sends to the panel
-    const m = message as WorkerToPanelMessage;
-
+  const handleWorkerMessage = useCallback((m: WorkerToPanelMessage) => {
     switch (m.type) {
       case 'WORKER_SNAPSHOT':
         actions.setConnected(chrome.devtools.inspectedWindow.tabId);
         actions.applySnapshot(m.payload);
         break;
 
-      case 'WORKER_BLOCKS_DELTA':
-        actions.applyDelta(m.payload);
+      case 'WORKER_COUNT':
+        actions.applyCount(m.payload);
         break;
 
       case 'RECORDING_STATUS':
         actions.setRecordingStatus(m.payload.status);
-        break;
-
-      case 'WORKER_WARNING':
-        actions.addWarning(m.payload);
         break;
 
       case 'COMMAND_SLICE':
@@ -78,7 +67,7 @@ export function useWorkerPort(): {
 
       default:
         // Exhaustiveness guard — log and ignore
-        console.warn('[CanvasLint:Panel] Unknown worker message:', (m as any).type);
+        console.warn('[CanvasLint:Panel] Unknown worker message:', (m as { type: string }).type);
     }
   }, [actions]);
 
@@ -135,7 +124,7 @@ export function useWorkerPort(): {
   /**
    * Sends a message to the background worker.
    * Safe to call even if the port is temporarily disconnected — the message
-   * is silently dropped and the reconnect will trigger a REQUEST_SNAPSHOT.
+   * is silently dropped and the reconnect brings a fresh WORKER_SNAPSHOT.
    */
   const sendToWorker = useCallback((msg: PanelToWorkerMessage) => {
     if (!portRef.current) {

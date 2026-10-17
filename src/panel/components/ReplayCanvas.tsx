@@ -77,7 +77,6 @@ export function ReplayCanvas({ portRef }: ReplayCanvasProps) {
             <>
               <strong>No commands captured</strong>
               <span>Record, then draw on the inspected page.</span>
-              <span>The count refreshes only when the panel reconnects.</span>
             </>
           ) : (
             <>

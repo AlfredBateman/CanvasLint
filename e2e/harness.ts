@@ -25,10 +25,17 @@ export interface WorkerState {
 interface Fixtures {
   baseUrl: string;
   extensionId: string;
-  /** Reads the worker's capture state via its own REQUEST_SNAPSHOT protocol. */
-  workerState: () => Promise<WorkerState>;
-  /** Loads the real panel page with chrome.devtools stubbed. */
-  openPanel: (inspectedTabId?: number) => Promise<Page>;
+  /** Resolves a page's chrome tab id (matched by its current URL, which must be unique). */
+  tabId: (page: Page) => Promise<number>;
+  /** Reads the worker's capture state for a page's tab, subscribing like a panel (DEVTOOLS_INIT). */
+  workerState: (page: Page) => Promise<WorkerState>;
+  /** Loads the real panel page with chrome.devtools stubbed to inspect `inspectedTabId`. */
+  openPanel: (inspectedTabId: number) => Promise<Page>;
+}
+
+interface InternalFixtures {
+  /** An extension page (created on first use), so chrome.* APIs can be called from the test. */
+  extPage: () => Promise<Page>;
 }
 
 function serve(): Promise<{ url: string; close: () => Promise<void> }> {
@@ -46,7 +53,7 @@ function serve(): Promise<{ url: string; close: () => Promise<void> }> {
   );
 }
 
-export const test = base.extend<Fixtures>({
+export const test = base.extend<Fixtures & InternalFixtures>({
   baseUrl: async ({}, use) => {
     const s = await serve();
     await use(s.url);
@@ -72,15 +79,33 @@ export const test = base.extend<Fixtures>({
     await use(new URL(sw.url()).host);
   },
 
-  workerState: async ({ context, extensionId }, use) => {
+  extPage: async ({ context, extensionId }, use) => {
     let helper: Page | undefined;
     await use(async () => {
       if (!helper) {
         helper = await context.newPage();
         await helper.goto(`chrome-extension://${extensionId}/popup/index.html`);
       }
-      return helper.evaluate(
-        () =>
+      return helper;
+    });
+  },
+
+  tabId: async ({ extPage }, use) => {
+    await use(async (page) => {
+      const ids = await (await extPage()).evaluate(
+        async (url) => (await chrome.tabs.query({})).filter((t) => t.url === url).map((t) => t.id!),
+        page.url(),
+      );
+      if (ids.length !== 1) throw new Error(`expected one tab at ${page.url()}, found ${ids.length}`);
+      return ids[0];
+    });
+  },
+
+  workerState: async ({ extPage, tabId }, use) => {
+    await use(async (page) => {
+      const id = await tabId(page);
+      return (await extPage()).evaluate(
+        (tab) =>
           new Promise<WorkerState>((resolve) => {
             const port = chrome.runtime.connect({ name: 'devtools' });
             port.onMessage.addListener((m) => {
@@ -88,14 +113,15 @@ export const test = base.extend<Fixtures>({
               port.disconnect();
               resolve(m.payload);
             });
-            port.postMessage({ type: 'REQUEST_SNAPSHOT' });
+            port.postMessage({ type: 'DEVTOOLS_INIT', payload: { tabId: tab } });
           }),
+        id,
       );
     });
   },
 
   openPanel: async ({ context, extensionId }, use) => {
-    await use(async (inspectedTabId = 1) => {
+    await use(async (inspectedTabId) => {
       const page = await context.newPage();
       await page.addInitScript((tabId) => {
         (chrome as any).devtools = { inspectedWindow: { tabId }, panels: {} };

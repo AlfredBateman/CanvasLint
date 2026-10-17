@@ -10,24 +10,24 @@
  *      Commands are BATCHED: collected per animation frame and sent as an
  *      array in a single postMessage call. Cost: O(frames) ≈ 60/s, not O(calls).
  *
- *   B. Content script → Background worker
- *      (chrome.runtime.Port — long-lived, named 'content-relay')
- *      Switched from sendMessage (one IPC round-trip per batch) to a persistent
- *      Port so postMessage is a cheap fire-and-forget with no handshake overhead.
+ *   B. Content script ↔ Background worker
+ *      (chrome.runtime.Port — long-lived, named 'content-relay', opened lazily
+ *      on the first batch). Batches flow in; CONTROL (pause/resume/reset)
+ *      flows back out over the same port.
  *
  *   C. Background worker ↔ DevTools panel
  *      (chrome.runtime.Port — long-lived, named 'devtools')
- *      Sends render-block deltas and status updates to the panel;
- *      receives control commands (record/pause/reset) from the panel.
- *      Delta flushes are rate-limited to ~4 Hz to avoid flooding React renders.
+ *      A panel subscribes to one tab with DEVTOOLS_INIT and receives only that
+ *      tab's snapshot, status, and ~4 Hz WORKER_COUNT updates; it sends
+ *      control commands (record/pause/reset) and command-slice requests.
  *
  * All messages are discriminated on `type` and fully typed.
- * No `any` types are used; `unknown` is used at trust boundaries (A).
+ * `unknown` is used at trust boundaries (A).
  */
 
 import type { CanvasCommand }     from './canvas-commands';
 import type { RenderBlock }       from './render-blocks';
-import type { ReplayWarning, RecordingStatus } from './app-state';
+import type { RecordingStatus } from './app-state';
 
 // ─── Channel A: Page script → Content script ──────────────────────────────
 // Sent via window.postMessage. The content script validates the origin and
@@ -48,13 +48,6 @@ export interface PageCommandBatchMessage {
   readonly payload: CanvasCommand[];
 }
 
-/** @deprecated Use PageCommandBatchMessage. Kept for type narrowing only. */
-export interface PageCommandMessage {
-  readonly [PAGE_MESSAGE_SENTINEL]: true;
-  readonly type: 'CANVAS_COMMAND';
-  readonly payload: CanvasCommand;
-}
-
 /** Type guard for incoming batched postMessage events. */
 export function isPageCommandBatchMessage(data: unknown): data is PageCommandBatchMessage {
   return (
@@ -72,19 +65,10 @@ export function isPageCommandBatchMessage(data: unknown): data is PageCommandBat
 /** The name used when opening the Channel B Port. */
 export const CONTENT_RELAY_PORT_NAME = 'content-relay' as const;
 
-/**
- * Relays a BATCH of captured commands from the content script to the background.
- * Replaces the old per-command RelayCommandMessage to cut IPC overhead.
- */
+/** Relays a BATCH of captured commands from the content script to the background. */
 export interface RelayCommandBatchMessage {
   readonly type: 'RELAY_COMMAND_BATCH';
   readonly payload: CanvasCommand[];
-}
-
-/** @deprecated Use RelayCommandBatchMessage. */
-export interface RelayCommandMessage {
-  readonly type: 'RELAY_COMMAND';
-  readonly payload: CanvasCommand;
 }
 
 /** Sent when the content script detects a page navigation (URL change). */
@@ -95,23 +79,23 @@ export interface PageNavigatedMessage {
 
 export type ContentToWorkerMessage =
   | RelayCommandBatchMessage
-  | RelayCommandMessage   // kept for backward-compat during migration
   | PageNavigatedMessage;
+
+/** Worker → content script, forwarded to the MAIN-world inject script. */
+export interface ContentControlMessage {
+  readonly type: 'CONTROL';
+  readonly payload: { cmd: 'pause' | 'resume' | 'reset' };
+}
 
 // ─── Channel C: DevTools panel → Background worker (Port messages) ─────────
 
 /**
- * First message sent by the panel after opening the port.
- * Tells the worker which tab this panel is observing.
+ * First message sent by the panel after opening the port. Subscribes the port
+ * to one tab; the worker answers with that tab's WORKER_SNAPSHOT.
  */
 export interface DevToolsInitMessage {
   readonly type: 'DEVTOOLS_INIT';
   readonly payload: { tabId: number };
-}
-
-/** Panel requests a full state snapshot (e.g. after reconnect). */
-export interface RequestSnapshotMessage {
-  readonly type: 'REQUEST_SNAPSHOT';
 }
 
 /** Panel starts or resumes recording. */
@@ -132,16 +116,16 @@ export interface HardResetMessage {
 
 export type PanelToWorkerMessage =
   | DevToolsInitMessage
-  | RequestSnapshotMessage
   | StartRecordingMessage
   | PauseRecordingMessage
-  | HardResetMessage;
+  | HardResetMessage
+  | CommandSliceRequestMessage;
 
 // ─── Channel C: Background worker → DevTools panel (Port messages) ─────────
 
 /**
- * Full state snapshot sent in response to DEVTOOLS_INIT or REQUEST_SNAPSHOT.
- * Also sent after a HARD_RESET (with empty arrays).
+ * Full state snapshot of the subscribed tab, sent in response to DEVTOOLS_INIT
+ * and after a HARD_RESET or the tab navigating (with empty arrays).
  *
  * Block batching: rather than sending every command, the worker sends the
  * *parsed* RenderBlock list. The panel renders blocks in its list view and
@@ -159,15 +143,10 @@ export interface WorkerSnapshotMessage {
   };
 }
 
-/**
- * Sent incrementally as new blocks are committed by the parser.
- * The panel appends these to its existing `renderBlocks` list.
- * Batched per animation frame on the worker side to avoid flooding.
- */
-export interface WorkerBlocksDeltaMessage {
-  readonly type: 'WORKER_BLOCKS_DELTA';
+/** Live update for the subscribed tab, sent at most every ~250 ms while it has new commands. */
+export interface WorkerCountMessage {
+  readonly type: 'WORKER_COUNT';
   readonly payload: {
-    newBlocks:        RenderBlock[];
     commandCount:     number;
     bufferHasWrapped: boolean;
   };
@@ -195,15 +174,6 @@ export interface CommandSliceResponseMessage {
   };
 }
 
-/**
- * A replay warning emitted by the worker and surfaced in the panel UI.
- * See ReplayWarning in app-state.ts.
- */
-export interface WorkerWarningMessage {
-  readonly type: 'WORKER_WARNING';
-  readonly payload: ReplayWarning;
-}
-
 /** Status update following a Start/Pause/Reset action. */
 export interface RecordingStatusMessage {
   readonly type: 'RECORDING_STATUS';
@@ -212,37 +182,6 @@ export interface RecordingStatusMessage {
 
 export type WorkerToPanelMessage =
   | WorkerSnapshotMessage
-  | WorkerBlocksDeltaMessage
+  | WorkerCountMessage
   | CommandSliceResponseMessage
-  | WorkerWarningMessage
   | RecordingStatusMessage;
-
-// ─── Combined union for the Port listener ─────────────────────────────────
-
-/**
- * Union of all Port messages that can flow in either direction.
- * The Port listener on each end should switch on `message.type`.
- */
-export type PortMessage =
-  | PanelToWorkerMessage
-  | WorkerToPanelMessage
-  | CommandSliceRequestMessage; // panel → worker, same port
-
-// ─── Type guard helpers ────────────────────────────────────────────────────
-
-export function isPanelToWorkerMessage(m: PortMessage): m is PanelToWorkerMessage {
-  const panelTypes = new Set<string>([
-    'DEVTOOLS_INIT', 'REQUEST_SNAPSHOT',
-    'START_RECORDING', 'PAUSE_RECORDING', 'HARD_RESET',
-    'REQUEST_COMMAND_SLICE',
-  ]);
-  return panelTypes.has(m.type);
-}
-
-export function isWorkerToPanelMessage(m: PortMessage): m is WorkerToPanelMessage {
-  const workerTypes = new Set<string>([
-    'WORKER_SNAPSHOT', 'WORKER_BLOCKS_DELTA', 'COMMAND_SLICE',
-    'WORKER_WARNING', 'RECORDING_STATUS',
-  ]);
-  return workerTypes.has(m.type);
-}

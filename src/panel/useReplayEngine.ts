@@ -37,7 +37,7 @@ import { useEffect, useRef, useCallback, RefObject } from 'react';
 import { usePanelStore, selectActions, selectTimelineCursor } from './usePanelStore';
 import { replayCommands, clearImageCache } from './replayEngine';
 import type { CanvasCommand, CommandIndex } from '../types/canvas-commands';
-import type { CommandSliceResponseMessage } from '../types/messages';
+import type { CommandSliceResponseMessage, PanelToWorkerMessage } from '../types/messages';
 
 export function useReplayEngine(
   canvasRef: RefObject<HTMLCanvasElement | null>,
@@ -83,7 +83,7 @@ export function useReplayEngine(
         port.postMessage({
           type:    'REQUEST_COMMAND_SLICE',
           payload: { startLogical: 0, endLogical },
-        });
+        } satisfies PanelToWorkerMessage);
       } catch (err) {
         pendingResolveRef.current = null;
         clearTimeout(timer);

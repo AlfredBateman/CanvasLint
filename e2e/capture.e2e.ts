@@ -1,30 +1,119 @@
 import { test, expect, openCanvasPage, waitForInject, draw } from './harness';
+import type { Page } from '@playwright/test';
 
 const N = 10;
+
+/** Counts CanvasLint batches the page posts from now on (what the inject script actually sends). */
+function countBatches(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    const w = window as unknown as { __batches: number };
+    w.__batches = 0;
+    addEventListener('message', (e) => { if (e.data?.__canvasLint) w.__batches++; });
+  });
+}
+
+/** Draws `n` commands and returns how many batches the page posted for them (after two frames). */
+function drawAndCountBatches(page: Page, n: number): Promise<number> {
+  return page.evaluate(async (count) => {
+    const w = window as unknown as { __batches: number };
+    w.__batches = 0;
+    const ctx = document.querySelector('canvas')!.getContext('2d')!;
+    for (let i = 0; i < count; i++) ctx.fillRect(i, 0, 1, 1);
+    for (let f = 0; f < 2; f++) await new Promise(requestAnimationFrame);
+    await new Promise((r) => setTimeout(r)); // let the batch's message event dispatch
+    return w.__batches;
+  }, n);
+}
 
 test('commands drawn after page idle are captured', async ({ context, baseUrl, workerState }) => {
   const page = await openCanvasPage(context, `${baseUrl}/test.html`);
   await draw(page, N);
-  await expect.poll(async () => (await workerState()).commandCount).toBe(N);
+  await expect.poll(async () => (await workerState(page)).commandCount).toBe(N);
 });
 
-test.fail('B3: a page draw is visible to the panel without reopening it', async ({ context, baseUrl, openPanel }) => {
-  const panel = await openPanel();
-  await expect(panel.locator('.timeline-bar__step')).toBeVisible(); // panel mounted, count 0
+test('B3: a page draw is visible to the panel without reopening it', async ({ context, baseUrl, openPanel, tabId }) => {
   const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  const panel = await openPanel(await tabId(page));
+  await expect(panel.locator('.timeline-bar__step')).toBeVisible(); // panel mounted, count 0
   await draw(page, N);
   await expect(panel.locator('.timeline-bar__total')).toHaveText('/ 0010 cmd', { timeout: 5_000 });
 });
 
-test.fail("B5: a tab navigating does not wipe another tab's capture", async ({ context, baseUrl, workerState }) => {
-  const a = await openCanvasPage(context, `${baseUrl}/test.html`);
-  const b = await openCanvasPage(context, `${baseUrl}/test.html`);
+test("B5: a tab navigating does not wipe another tab's capture", async ({ context, baseUrl, workerState, openPanel, tabId }) => {
+  const a = await openCanvasPage(context, `${baseUrl}/test.html?a`);
+  const b = await openCanvasPage(context, `${baseUrl}/test.html?b`);
+  const panelA = await openPanel(await tabId(a));
   await draw(a, N);
-  await expect.poll(async () => (await workerState()).commandCount).toBe(N);
+  await expect.poll(async () => (await workerState(a)).commandCount).toBe(N);
 
+  await draw(b, 3);
+  await expect.poll(async () => (await workerState(b)).commandCount).toBe(3);
   await b.goto(`${baseUrl}/test.html?next`);
   await waitForInject(b);
-  await draw(b, 1); // sentinel: once it lands, B's PAGE_NAVIGATED has certainly been processed
-  await expect.poll(async () => (await workerState()).commandCount).toBeGreaterThan(0);
-  expect((await workerState()).commandCount).toBe(N + 1);
+  await draw(b, 1);
+  // B's buffer was cleared by its own navigation, then got the new page's command.
+  await expect.poll(async () => (await workerState(b)).commandCount).toBe(1);
+  expect((await workerState(a)).commandCount).toBe(N);
+  // A's panel never saw B's commands.
+  await expect(panelA.locator('.timeline-bar__total')).toHaveText('/ 0010 cmd');
+});
+
+test('S1: pause stops the page posting; reset clears without stopping capture', async ({ context, baseUrl, workerState, openPanel, tabId }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  const panel = await openPanel(await tabId(page));
+  await countBatches(page);
+  await draw(page, N); // opens the relay port
+  await expect.poll(async () => (await workerState(page)).commandCount).toBe(N);
+
+  await panel.getByRole('button', { name: 'Pause recording' }).click();
+  await expect(panel.getByRole('button', { name: 'Start recording' })).toBeVisible();
+  // The page itself stops posting batches (not just the worker dropping them).
+  await expect.poll(() => drawAndCountBatches(page, 1)).toBe(0);
+  expect((await workerState(page)).recordingStatus).toBe('paused');
+
+  await panel.getByRole('button', { name: /Hard reset/ }).click();
+  await expect(panel.getByRole('button', { name: 'Pause recording' })).toBeVisible();
+  await expect.poll(() => drawAndCountBatches(page, 1)).toBe(1);
+  // Reset cleared the buffer and capture is still on: exactly the post-reset draws are there.
+  const afterReset = (await workerState(page)).commandCount;
+  await draw(page, N);
+  await expect.poll(async () => (await workerState(page)).commandCount).toBe(afterReset + N);
+  expect(afterReset).toBeLessThan(N);
+});
+
+test('the relay port opens on the first batch, not on page load', async ({ context, baseUrl, extensionId }) => {
+  const sw = context.serviceWorkers().find((w) => w.url().includes(extensionId))!;
+  await sw.evaluate(() => {
+    const g = globalThis as unknown as { __relays: number };
+    g.__relays = 0;
+    chrome.runtime.onConnect.addListener((p) => { if (p.name === 'content-relay') g.__relays++; });
+  });
+  const relays = () => sw.evaluate(() => (globalThis as unknown as { __relays: number }).__relays);
+
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`); // canvas present, inject loaded
+  await page.evaluate(() => document.querySelector('canvas')!.getContext('2d'));
+  await page.waitForTimeout(500);
+  expect(await relays()).toBe(0);
+  await draw(page, 1);
+  await expect.poll(relays).toBe(1);
+});
+
+test('O8: an orphaned content script unhooks itself after an extension reload', async ({ context, baseUrl, extPage }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  await draw(page, 1);
+  const cdp = await context.newCDPSession(page);
+  const contexts: { id: number; name: string; auxData?: { type?: string } }[] = [];
+  cdp.on('Runtime.executionContextCreated', (e) => contexts.push(e.context));
+  await cdp.send('Runtime.enable');
+  const isolated = () => contexts.find((c) => c.auxData?.type === 'isolated' && c.name === 'CanvasLint')!.id;
+  const inContentScript = async (expression: string) =>
+    (await cdp.send('Runtime.evaluate', { expression, includeCommandLineAPI: true, contextId: isolated(), returnByValue: true }))
+      .result.value as unknown;
+  const messageListeners = () => inContentScript('getEventListeners(window).message?.length ?? 0');
+  expect(await messageListeners()).toBe(1);
+
+  await (await extPage()).evaluate(() => chrome.runtime.reload()).catch(() => { /* page closes with the extension */ });
+  await expect.poll(() => inContentScript('chrome.runtime?.id === undefined')).toBe(true);
+  await draw(page, 1); // first batch after the reload finds the extension context gone
+  await expect.poll(messageListeners).toBe(0);
 });

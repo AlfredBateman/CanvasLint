@@ -1,8 +1,7 @@
 /**
- * Shared exponential back-off used by both the content-script relay port and
- * the panel's worker port: 250 ms, doubling, capped at 8 s. Extracted so both
- * reconnect loops derive from one implementation instead of two hand-written
- * copies of the same formula.
+ * Exponential back-off for the panel's worker-port reconnect loop: 250 ms,
+ * doubling, capped at 8 s. (The content script has no reconnect loop: it
+ * re-dials lazily on its next batch.)
  */
 
 const INITIAL_RECONNECT_DELAY_MS = 250;

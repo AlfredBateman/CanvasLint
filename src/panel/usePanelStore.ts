@@ -4,8 +4,8 @@
  * Central Zustand store for the CanvasLint DevTools panel.
  *
  * ── Why Zustand over useReducer? ─────────────────────────────────────────────
- * The panel receives high-frequency delta updates from the background worker
- * (batched at ~4 Hz but each batch can carry many blocks). Three concerns
+ * The panel receives live count updates from the background worker
+ * (throttled to ~4 Hz while the inspected page draws). Three concerns
  * drive the choice:
  *
  *   1. Selective re-renders: Zustand's subscribeWithSelector middleware lets
@@ -103,8 +103,7 @@ export interface PanelActions {
     bufferHasWrapped: boolean;
     recordingStatus:  RecordingStatus;
   }) => void;
-  applyDelta: (payload: {
-    newBlocks:        RenderBlock[];
+  applyCount: (payload: {
     commandCount:     number;
     bufferHasWrapped: boolean;
   }) => void;
@@ -184,7 +183,7 @@ export const usePanelStore = create<PanelStore>()(
       // ── Capture ───────────────────────────────────────────────────────────
 
       /**
-       * Full snapshot received on DEVTOOLS_INIT or REQUEST_SNAPSHOT.
+       * Full snapshot received on DEVTOOLS_INIT, reset, or tab navigation.
        * Replaces the entire capture slice — used after reconnects.
        */
       applySnapshot: ({ renderBlocks, commandCount, bufferHasWrapped, recordingStatus }) =>
@@ -197,21 +196,9 @@ export const usePanelStore = create<PanelStore>()(
           lastHeartbeatAt: performance.now(),
         }),
 
-      /**
-       * Incremental delta received from the background every ~250 ms.
-       * Appends new blocks without touching the rest of capture state.
-       *
-       * Performance note: Zustand's set() shallowly merges — only components
-       * subscribed to `renderBlocks`, `commandCount`, or `bufferHasWrapped`
-       * will re-render. Components watching only `timelineCursor` are unaffected.
-       */
-      applyDelta: ({ newBlocks, commandCount, bufferHasWrapped }) =>
-        set((state) => ({
-          renderBlocks:     [...state.renderBlocks, ...newBlocks],
-          commandCount,
-          bufferHasWrapped,
-          lastHeartbeatAt:  performance.now(),
-        })),
+      /** Live count update received at most every ~250 ms while the tab draws. */
+      applyCount: ({ commandCount, bufferHasWrapped }) =>
+        set({ commandCount, bufferHasWrapped, lastHeartbeatAt: performance.now() }),
 
       addWarning: (w) =>
         set((state) => ({ warnings: [...state.warnings, w] })),
