@@ -6,9 +6,9 @@ Status of every item in `docs/AUDIT.md` and `docs/BLOAT.md`, checked against the
 
 - [x] B1 README describes a different product – 8860e33
 - [ ] B2 Render Block parser missing (`allRenderBlocks`/`pendingDeltaBlocks` never written; TODO still in `src/background/index.ts`)
-- [ ] B3 Panel never learns of new commands after connect (delta sent only when `pendingDeltaBlocks` non-empty; `ReplayCanvas` overlay admits count refreshes only on reconnect)
+- [ ] B3 Panel never learns of new commands after connect (delta sent only when `pendingDeltaBlocks` non-empty; `ReplayCanvas` overlay admits count refreshes only on reconnect) – pinned by `test.fail` in e2e (06acaf9)
 - [x] B4 `setLineDash` replay crash / no per-command try/catch – fb2c0c6
-- [ ] B5 One global buffer for all tabs; any tab's `PAGE_NAVIGATED` wipes it
+- [ ] B5 One global buffer for all tabs; any tab's `PAGE_NAVIGATED` wipes it – pinned by `test.fail` in e2e (06acaf9)
 - [x] B6 No LICENSE – 42208a4
 
 ## AUDIT.md – Should fix
@@ -61,9 +61,10 @@ Status of every item in `docs/AUDIT.md` and `docs/BLOAT.md`, checked against the
 ## Extra open items
 
 - [ ] Service-worker idle kill loses the command buffer (all state lives in worker globals; Chrome terminates the idle worker)
-- [ ] No automated tests (`package.json` has no `test` script)
+- [x] No automated tests – 06acaf9 (vitest + Playwright e2e; 1 passing test, B3 and B5 pinned with `test.fail`; no unit tests yet)
 - [ ] Dev script broken on Windows (same root cause as S11; fix there closes both)
 
 ## Log
 
 - v1.1 setup: branch `v1.1`, `CLAUDE.md`, this ledger, local `commit-msg` hook. No source changes.
+- e2e safety net (06acaf9): `npm test`; B3 and B5 failures verified for the right reason (panel count stays 0; worker count 1 instead of 11 after another tab navigates). Capture-after-idle passes. No product code changed.
