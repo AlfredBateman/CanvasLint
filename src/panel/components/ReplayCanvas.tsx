@@ -11,12 +11,13 @@
  * resizing the panel never touches the bitmap, so there is nothing to redraw.
  */
 
-import { useRef, useEffect } from 'react';
+import { useRef, useEffect, useState } from 'react';
 import { usePanelStore, selectActions } from '../usePanelStore';
-import { replayCommands } from '../replayEngine';
+import { createReplayer } from '../replayEngine';
 
 export function ReplayCanvas() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [replay]  = useState(createReplayer);
 
   const loaded        = usePanelStore((s) => s.frame);
   const commandCursor = usePanelStore((s) => s.commandCursor);
@@ -38,7 +39,7 @@ export function ReplayCanvas() {
       return;
     }
     const { commands } = loaded.frame;
-    const result = replayCommands(ctx, commands, commandCursor ?? commands.length - 1, loaded.assets);
+    const result = replay(ctx, commands, commandCursor ?? commands.length - 1, loaded.assets);
     // Replaces the previous replay's warnings, so the count always matches what is on screen.
     setWarnings(result.issues.map((issue) => ({
       kind:    issue.kind === 'unknown-command' ? 'unresolved-ref' : issue.kind,
@@ -48,7 +49,7 @@ export function ReplayCanvas() {
     if (result.durationMs > 100) {
       console.warn(`[CanvasLint:Replay] Slow replay: ${result.durationMs.toFixed(1)}ms for ${result.executed} commands`);
     }
-  }, [loaded, commandCursor, width, height, setWarnings]);
+  }, [loaded, commandCursor, width, height, setWarnings, replay]);
 
   return (
     <div className="replay-canvas-container">

@@ -9,6 +9,9 @@
  *   2. Reset the 2D context to default state (same as a freshly-created canvas).
  *   3. Execute the frame's commands 0 … N in emission order.
  * State set in earlier frames (transform, styles) is not carried over.
+ * Moving forward within the same frame skips 1–2 and runs only the new commands
+ * (createReplayer). There are no pixel checkpoints: the context state a step
+ * needs (transform, styles, clip, the current path) can't be read back from pixels.
  *
  * This correctly reconstructs the pixel output at any point because Canvas 2D
  * is an immediate-mode API with no retained scene graph — every visible pixel
@@ -22,7 +25,8 @@
  * to a placeholder rectangle so replay is never blocked.
  *
  * ── Performance ──────────────────────────────────────────────────────────────
- * Executing N commands is O(N), and N is one frame's commands.
+ * Executing N commands is O(N), and N is one frame's commands; a forward step
+ * within the frame is O(steps moved).
  * - We execute on the calling microtask (no workers, no setTimeout) so jank
  *   appears as a blocked frame rather than a visual glitch between frames.
  * - A dedicated OffscreenCanvas path is a future optimisation (requires the
@@ -35,8 +39,7 @@
  * async cache.
  *
  * This file exports:
- *   createReplayEngine(ctx)   → ReplayEngine instance
- *   interface ReplayEngine    (execute, setCanvas, onWarning)
+ *   createReplayer()   → replayCommands(ctx, commands, endIndex, assets)
  */
 
 import { READ_ONLY_METHODS, type CanvasCommand, type SerializedRef } from '../types/canvas-commands';
@@ -335,55 +338,75 @@ export interface ReplayResult {
   executed: number;
   /** Commands skipped (unresolvable refs, unknown methods). */
   skipped:  number;
-  /** Wall-clock time for the full replay in milliseconds. */
+  /** Wall-clock time of this call in milliseconds. */
   durationMs: number;
   /** Warnings generated. */
   issues: ReplayIssue[];
 }
 
+/** Where the previous replay left `ctx`: the frame, the last command run, and its totals so far. */
+interface Cursor {
+  ctx:      CanvasRenderingContext2D;
+  commands: CanvasCommand[];
+  assets:   Assets;
+  width:    number;
+  height:   number;
+  end:      number;
+  executed: number;
+  skipped:  number;
+  issues:   ReplayIssue[];
+}
+
 /**
- * Replays `commands[0..endIndex]` onto `ctx`.
+ * Returns a replayer that draws `commands[0..endIndex]` onto `ctx`.
  *
- * @param ctx        The replay canvas 2D context.
- * @param commands   One frame's commands, in emission order.
- * @param endIndex   Inclusive upper bound. Pass `commands.length - 1` for full replay.
- * @param assets     The frame's refId → data map.
+ * Scrubbing forward within the same frame continues from the previous call's
+ * cursor: only the new commands run. Going backward, another frame (or a
+ * refetched one: a new array), another context, or a resized bitmap (which
+ * clears it) resets the context and replays from command 0.
+ * An image that was still loading stays skipped until such a full replay.
  */
-export function replayCommands(
-  ctx:      CanvasRenderingContext2D,
-  commands: CanvasCommand[],
-  endIndex: number,
-  assets:   Assets,
-): ReplayResult {
-  const t0     = performance.now();
-  const issues: ReplayIssue[] = [];
+export function createReplayer() {
+  let cursor: Cursor | null = null;
 
-  resetContext(ctx);
+  return function replayCommands(
+    ctx:      CanvasRenderingContext2D,
+    commands: CanvasCommand[],
+    endIndex: number,
+    assets:   Assets,
+  ): ReplayResult {
+    const t0    = performance.now();
+    const limit = Math.min(endIndex, commands.length - 1);
+    const { width, height } = ctx.canvas;
 
-  let executed = 0;
-  let skipped  = 0;
-
-  const limit = Math.min(endIndex, commands.length - 1);
-
-  for (let i = 0; i <= limit; i++) {
-    try {
-      const ok = executeCommand(ctx, commands[i], issues, i, assets);
-      if (ok) executed++; else skipped++;
-    } catch (err) {
-      console.warn(`[CanvasLint] replay: skipping command at ${i} (${commands[i].method})`, err);
-      issues.push({
-        kind:    'unknown-command',
-        message: `${commands[i].method} threw during replay and was skipped: ${err}`,
-        atIndex: i,
-      });
-      skipped++;
+    const c = cursor;
+    if (!c || c.ctx !== ctx || c.commands !== commands || c.assets !== assets
+        || c.width !== width || c.height !== height || limit < c.end) {
+      resetContext(ctx);
+      cursor = { ctx, commands, assets, width, height, end: -1, executed: 0, skipped: 0, issues: [] };
     }
-  }
+    const cur = cursor!;
 
-  return {
-    executed,
-    skipped,
-    durationMs: performance.now() - t0,
-    issues,
+    for (let i = cur.end + 1; i <= limit; i++) {
+      try {
+        if (executeCommand(ctx, commands[i], cur.issues, i, assets)) cur.executed++; else cur.skipped++;
+      } catch (err) {
+        console.warn(`[CanvasLint] replay: skipping command at ${i} (${commands[i].method})`, err);
+        cur.issues.push({
+          kind:    'unknown-command',
+          message: `${commands[i].method} threw during replay and was skipped: ${err}`,
+          atIndex: i,
+        });
+        cur.skipped++;
+      }
+    }
+    cur.end = limit;
+
+    return {
+      executed:   cur.executed,
+      skipped:    cur.skipped,
+      durationMs: performance.now() - t0,
+      issues:     [...cur.issues],
+    };
   };
 }
