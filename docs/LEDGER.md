@@ -15,7 +15,7 @@ Status of every item in `docs/AUDIT.md` and `docs/BLOAT.md`, checked against the
 
 - [x] S1 Pause/Resume/Reset never reach the page – 10e9379 (`CONTROL` over the tab's relay port; reset → reset; e2e: page posts 0 batches while paused, capture continues after reset)
 - [x] S2 `resetContext` restores previous state after reset – 20f449d
-- [ ] S3 Anything drawn before injection is not captured (`document_idle` + async `<script>`)
+- [x] S3 Anything drawn before injection is not captured – 80d7bce (`"world": "MAIN"` + `document_start` manifest content script; e2e: synchronous draw during parsing captured, 0 before)
 - [ ] S4 `fill/stroke/clip(path)` with `Path2D` replays wrong geometry, no warning
 - [ ] S5 postMessage trust boundary (public sentinel, no schema validation, unrestricted `ref.data` fetch in panel)
 - [ ] S6 Ring buffer copies all slots on every push (`items.slice()` in `pushToBuffer`)
@@ -32,11 +32,11 @@ Status of every item in `docs/AUDIT.md` and `docs/BLOAT.md`, checked against the
 ## AUDIT.md – Optional
 
 - [x] O1 Mislabeled 421 KB JPEG icons replaced with real PNGs – 5e50630 (C2PA metadata gone with the files; sizes now 257–1077 bytes)
-- [ ] O2 Extension fingerprinting (`assets/*`, `inject/index.js` web-accessible to `<all_urls>`, no `use_dynamic_url`)
+- [x] O2 Extension fingerprinting – 80d7bce (`web_accessible_resources` removed; strict-CSP e2e passes before and after, so it is a regression guard only)
 - [ ] O3 Template leftovers (`PanelHeader` `isAnalysing`/`onRunAnalysis`/`errorCount`, popup "Ready for Analysis")
 - [x] O4 Dead protocol code – 10e9379 (also removed `WORKER_BLOCKS_DELTA`, `REQUEST_SNAPSHOT`, `isPanelToWorkerMessage`, `PortMessage`)
 - [x] O5 `"engines"` – 33069a7 (`^20.19.0 || >=22.12.0`, not `>=18`: Vite 8 and ESLint 10 require it; README updated; `npm ci` verified)
-- [x] O6 Interception coverage list documented – 8860e33 (README states `roundRect`, `filter` etc. are not covered; the coverage itself is unchanged)
+- [x] O6 Interception coverage – 8860e33 (documented), 80d7bce (enumerates both 2D prototypes, read-only denylist, `getContext('2d')` attributes, `CANVAS_META`; list in `docs/DECISIONS.md`)
 - [ ] O7 Timeline slider may stutter/drop drag mid-scrub (unverified in the audit, still unverified)
 - [x] O8 Orphaned content scripts retry `connect` forever – 10e9379 (no retry loop; orphaned script removes its listener; e2e via CDP after `chrome.runtime.reload()`. Relay port now opens on the first batch, verified by a worker `onConnect` spy)
 - [x] O9 Source maps ship in `dist/` – 33069a7 (maps only with `--mode development`; release `dist/` has 0 `.map` files)
@@ -70,6 +70,8 @@ Status of every item in `docs/AUDIT.md` and `docs/BLOAT.md`, checked against the
 - e2e safety net (06acaf9): `npm test`; B3 and B5 failures verified for the right reason (panel count stays 0; worker count 1 instead of 11 after another tab navigates). Capture-after-idle passes. No product code changed.
 - Per-tab capture (10e9379): B3, B5, S1, O4, O8 and the slice-request BLOAT item. Design changes vs. the prompt (in the commit body): panels tracked as `Map<Port, tabId>` so a second subscriber can't evict the panel; pause is per tab, survives navigation, and is re-sent when a tab's relay port connects; `REQUEST_SNAPSHOT` removed; no frame count (no consumer). type-check, lint, build, `npm test` 6/6, `--repeat-each=3` 18/18. All 5 new or flipped tests fail against the previous `src/`. Open: buffers still die with the worker (Extra open items); S15 stale slice cache matters more now that counts update live.
 - Toolchain upgrade (33069a7): `"type": "module"`, Vite 8.3, plugin-react 6, TypeScript 6.0.3, ESLint 10 flat config (`eslint.config.js`), typescript-eslint 8.71, vitest 4.1, @types/chrome 0.3. type-check, lint, build, `npm test` (same 1 pass + B3/B5 pinned) and `npm ci` verified. Vite CJS Node API warning gone.
+
+- Injection & coverage (80d7bce): S3, O2, O6. Every method/setter of `CanvasRenderingContext2D` + `OffscreenCanvasRenderingContext2D` wrapped (29 recorded methods, 3 by hand, 13 read-only, 27 setters in Chromium 156). `CANVAS_META` sent at a canvas's first recorded command, not at `getContext` (keeps the relay-port test valid; size read after DPR resize). type-check, lint, build, `npm test` 8/8, `--repeat-each=3` 24/24. Open: new methods/setters (`roundRect`, `set:filter`, …) replay as `unknown-command` (S14); `CANVAS_META` not consumed by the panel yet (S14); batching untouched (P9).
 
 ## Toolchain follow-ups
 
