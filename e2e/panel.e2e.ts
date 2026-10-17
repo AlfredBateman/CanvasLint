@@ -125,14 +125,15 @@ test('O7: the frame slider keeps the dragged value until the next animation fram
 test('S15: the newest frame is refetched when it grows after an eager flush', async ({ context, baseUrl, openPanel, tabId }) => {
   const page = await openCanvasPage(context, `${baseUrl}/test.html`);
   const panel = await openPanel(await tabId(page));
-  // A long frame: its end-of-frame flush comes a second after the 500-command eager flush.
+  // A long frame: its end-of-frame flush comes a second after the 4096-command eager flush.
   await page.evaluate(() => {
     const raf = window.requestAnimationFrame;
     window.requestAnimationFrame = (cb) => { window.requestAnimationFrame = raf; return setTimeout(cb, 1000); };
     const ctx = document.querySelector('canvas')!.getContext('2d')!;
-    for (let i = 0; i < 600; i++) ctx.fillRect(i, 0, 1, 1);
+    for (let i = 0; i < 4200; i++) ctx.fillRect(i, 0, 1, 1);
   });
-  await expect(panel.locator('.command-item')).toHaveCount(500);
-  await expect(panel.locator('.command-item')).toHaveCount(600);
+  const count = panel.getByRole('region', { name: 'Frame commands' }).locator('.pane__meta');
+  await expect(count).toHaveText('4096');
+  await expect(count).toHaveText('4200');
   await expect(panel.locator('.timeline-bar__total')).toHaveText('/ 0001 frm');
 });

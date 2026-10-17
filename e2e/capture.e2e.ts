@@ -168,14 +168,14 @@ test('frames: one per canvas per animation frame; an eager flush stays in its fr
   await page.evaluate(async () => {
     const a = document.querySelector('canvas')!.getContext('2d')!;
     const b = new OffscreenCanvas(10, 10).getContext('2d')!;
-    for (let i = 0; i < 600; i++) a.fillRect(i, 0, 1, 1); // crosses the 500-command eager flush
+    for (let i = 0; i < 4200; i++) a.fillRect(i, 0, 1, 1); // crosses the 4096-command eager flush
     b.fillRect(0, 0, 1, 1);
     await new Promise(requestAnimationFrame);
     for (let i = 0; i < 3; i++) a.fillRect(i, 0, 1, 1);
   });
-  await expect.poll(async () => (await workerState(page)).commandCount).toBe(604);
+  await expect.poll(async () => (await workerState(page)).commandCount).toBe(4204);
   const { frames } = await workerState(page);
-  expect(frames.map((f) => [f.canvasId, f.id, f.commands.length])).toEqual([[0, 0, 600], [0, 1, 3], [1, 0, 1]]);
+  expect(frames.map((f) => [f.canvasId, f.id, f.commands.length])).toEqual([[0, 0, 4200], [0, 1, 3], [1, 0, 1]]);
 });
 
 test('worker restart: lost history is reported as interrupted until reset', async ({ context, baseUrl, workerState, openPanel, tabId, stopWorker }) => {

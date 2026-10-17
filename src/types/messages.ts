@@ -26,7 +26,10 @@
  * `unknown` is used at trust boundaries (A).
  */
 
-import type { CanvasCommand, CapturedCommand } from './canvas-commands';
+import type { CanvasCommand } from './canvas-commands';
+import type { CommandBatch } from './batch';
+
+export type { CommandBatch };
 import type { RecordingStatus } from './app-state';
 
 // ─── Channel A: Page script → Content script ──────────────────────────────
@@ -38,17 +41,12 @@ export const PAGE_MESSAGE_SENTINEL = '__canvasLint' as const;
 
 /**
  * Commands are BATCHED: the inject script collects all calls fired during a
- * single animation frame and sends them as one array, reducing postMessage
- * overhead from O(commands) to O(frames) ≈ 60/s max.
+ * single animation frame and sends them in one compact CommandBatch
+ * (./batch.ts), reducing postMessage overhead from O(commands) to O(frames).
  *
- * `frame` counts animation-frame flushes. An eager flush (500 queued commands)
+ * `frame` counts animation-frame flushes. An eager flush (4096 queued commands)
  * keeps the current number, so the worker can join a frame's batches.
  */
-export interface CommandBatch {
-  readonly frame: number;
-  readonly commands: CapturedCommand[];
-}
-
 /** Payload posted by the injected script to the content script. */
 export interface PageCommandBatchMessage {
   readonly [PAGE_MESSAGE_SENTINEL]: true;

@@ -217,16 +217,6 @@ export type CanvasCommand =
 /** Extract the method string literal type from a command variant. */
 export type CanvasCommandMethod = CanvasCommand['method'];
 
-/** A command as the page sends it: also stamped with its canvas and capture time. */
-export type CapturedCommand = CanvasCommand & {
-  /**
-   * Stable per-page id of the canvas (HTMLCanvasElement or OffscreenCanvas),
-   * assigned on its first recorded command; its CANVAS_META carries the same id.
-   */
-  readonly canvasId: number;
-  readonly timestamp: Timestamp;
-};
-
 /** Methods that read without changing the context or its pixels: recorded (for lint), skipped by replay. */
 export const READ_ONLY_METHODS: ReadonlySet<string> = new Set([
   'createConicGradient', 'createImageData', 'createLinearGradient', 'createPattern',

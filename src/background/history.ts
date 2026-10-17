@@ -3,11 +3,16 @@
  *
  * Frames are kept in arrival order and evicted whole, oldest first, once the
  * tab holds more than `maxFrames` frames or more than `maxBytes` approximate
- * bytes. Adding a command is O(1) amortised: nothing copies the history (S6).
+ * bytes. Adding a batch is O(its size) and O(1) amortised in the history:
+ * nothing copies the history (S6).
+ *
+ * Frames hold the compact chunks they arrived in (../types/batch.ts): a batch
+ * for one canvas is kept as the very arrays the port delivered, not copied.
+ * Commands are decoded to objects only for GET_FRAME, one frame at a time.
  *
  * Refs are interned: one entry per refId holds the ref and its `data` (an image
- * src can be a multi-MB data: URL), counted once; commands point at a shared
- * stub without `data`. An entry is dropped when the last command using it is
+ * src can be a multi-MB data: URL), counted once; chunks point at a shared
+ * stub without `data`. An entry is dropped when the last chunk slot using it is
  * evicted.
  *
  * Bytes are an estimate of the retained heap, not a measurement: 2 per string
@@ -15,8 +20,9 @@
  * member.
  */
 
-import type { CanvasCommand, CapturedCommand, SerializedRef } from '../types/canvas-commands';
+import type { SerializedRef } from '../types/canvas-commands';
 import type { Frame } from '../types/messages';
+import { decode, splitByCanvas, type Chunk, type CommandBatch } from '../types/batch';
 
 export const MAX_FRAMES = 10_000;
 export const MAX_BYTES  = 32 * 1024 * 1024;
@@ -46,12 +52,14 @@ export class Queue<T> {
   }
 }
 
-interface StoredFrame extends Frame {
-  readonly commands: CanvasCommand[];
+interface StoredFrame extends Omit<Frame, 'commands'> {
+  readonly chunks: Chunk[];
   /** The inject script's flush number: batches with the same number belong to one frame. */
   readonly seq: number;
-  /** This frame's commands plus the refs it interned first; only used for the per-frame cap. */
+  /** This frame's chunks plus the refs it interned first; only used for the per-frame cap. */
   bytes: number;
+  /** This frame's chunks alone: what evicting it frees (a ref is freed with its last user). */
+  chunkBytes: number;
   truncated?: true;
 }
 
@@ -74,12 +82,6 @@ export function approxBytes(v: unknown): number {
   return n;
 }
 
-/** Visits the top-level slots of a command that can hold a ref (serializeArgs only makes refs there). */
-function eachRefSlot(cmd: { args?: unknown[]; value?: unknown }, fn: (v: unknown) => unknown): void {
-  if (cmd.args) for (let i = 0; i < cmd.args.length; i++) cmd.args[i] = fn(cmd.args[i]);
-  if ('value' in cmd) cmd.value = fn(cmd.value);
-}
-
 export class History {
   /** Approximate bytes held: commands plus interned refs. */
   bytes = 0;
@@ -97,24 +99,34 @@ export class History {
 
   get frameCount(): number { return this.order.length; }
 
-  /** Adds one command to its canvas's frame for flush `seq`, opening a new frame when the flush changed. */
-  push(seq: number, captured: CapturedCommand): void {
-    const { canvasId, timestamp, ...command } = captured;
+  /** method index → name of the page being recorded (sent with every batch; static per page). */
+  private methods: string[] = [];
+
+  /** Adds a batch: each canvas's part goes to that canvas's frame for flush `batch.frame`. */
+  push(batch: CommandBatch): void {
+    this.methods = batch.methods;
+    for (const [canvasId, chunk] of splitByCanvas(batch)) this.pushChunk(batch.frame, batch.time, canvasId, chunk);
+  }
+
+  private pushChunk(seq: number, timestamp: number, canvasId: number, chunk: Chunk): void {
     let canvas = this.canvases.get(canvasId);
     if (!canvas) this.canvases.set(canvasId, canvas = { frames: new Queue(), nextId: 0 });
 
     let frame = canvas.frames.at(canvas.frames.length - 1);
     if (!frame || frame.seq !== seq) {
-      frame = { id: canvas.nextId++, canvasId, timestamp, commands: [], seq, bytes: 0 };
+      frame = { id: canvas.nextId++, canvasId, timestamp, chunks: [], seq, bytes: 0, chunkBytes: 0 };
       canvas.frames.push(frame);
       this.order.push(frame);
     }
-    // ponytail: a frame over the byte cap keeps its first commands only; split frames if that bites.
+    // ponytail: a frame over the byte cap keeps its first batches only; split frames if that bites.
     if (frame.bytes >= this.maxBytes) { frame.truncated = true; return; }
 
-    let size = approxBytes(command);
-    eachRefSlot(command as { args?: unknown[]; value?: unknown }, (v) => {
-      if (!isRef(v)) return v;
+    const chunkBytes = 16 + 8 * chunk.nums.length + approxBytes(chunk.other);
+    let size = chunkBytes;
+    const { other } = chunk;
+    for (let i = 0; i < other.length; i++) {
+      const v = other[i];
+      if (!isRef(v)) continue;
       let entry = this.refs.get(v.refId);
       if (!entry) {
         const stub: SerializedRef = { __type: 'SerializedRef', refId: v.refId, originalType: v.originalType };
@@ -123,9 +135,10 @@ export class History {
         size += entry.bytes;
       }
       entry.uses++;
-      return entry.stub;
-    });
-    frame.commands.push(command as CanvasCommand);
+      other[i] = entry.stub;
+    }
+    frame.chunks.push(chunk);
+    frame.chunkBytes += chunkBytes;
     frame.bytes += size;
     this.bytes  += size;
 
@@ -139,17 +152,16 @@ export class History {
     const frame = this.order.shift()!;
     this.canvases.get(frame.canvasId)!.frames.shift(); // the oldest frame overall is also its canvas's oldest
     this.evicted = true;
-    for (const command of frame.commands) {
-      this.bytes -= approxBytes(command);
-      eachRefSlot(command as { args?: unknown[]; value?: unknown }, (v) => {
-        if (!isRef(v)) return v;
+    this.bytes -= frame.chunkBytes;
+    for (const { other } of frame.chunks) {
+      for (const v of other) {
+        if (!isRef(v)) continue;
         const entry = this.refs.get(v.refId)!;
         if (--entry.uses === 0) {
           this.refs.delete(v.refId);
           this.bytes -= entry.bytes;
         }
-        return v;
-      });
+      }
     }
   }
 
@@ -166,14 +178,14 @@ export class History {
     if (!stored) return null;
 
     const assets: Record<string, string> = {};
-    for (const command of stored.commands) {
-      eachRefSlot(command as { args?: unknown[]; value?: unknown }, (v) => {
+    for (const { other } of stored.chunks) {
+      for (const v of other) {
         const data = isRef(v) ? this.refs.get(v.refId)?.data : undefined;
         if (data !== undefined) assets[(v as SerializedRef).refId] = data;
-        return v;
-      });
+      }
     }
-    const { id, timestamp, commands, truncated } = stored;
+    const { id, timestamp, truncated } = stored;
+    const commands = decode(stored.chunks, this.methods);
     return { frame: { id, canvasId, timestamp, commands, ...(truncated && { truncated }) }, assets };
   }
 }

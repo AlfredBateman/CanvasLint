@@ -187,8 +187,7 @@ chrome.runtime.onConnect.addListener((port) => {
         histories.set(tabId, history = new History());
         persist();
       }
-      const { frame, commands } = message.payload;
-      for (const cmd of commands) history.push(frame, cmd);
+      history.push(message.payload);
       markDirty(tabId);
     }));
 

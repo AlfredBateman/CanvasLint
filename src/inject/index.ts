@@ -17,7 +17,7 @@
  * volume — O(frames) not O(calls).
  *
  * Guard rails
- *   MAX_BATCH_SIZE (500) — if the queue fills before rAF fires (e.g. a
+ *   MAX_BATCH_SIZE (4096) — if the queue fills before rAF fires (e.g. a
  *     synchronous burst during page load) we flush eagerly to prevent unbounded
  *     memory growth.
  *   isCapturing flag — postMessage cost is zero while paused/idle.
@@ -25,8 +25,13 @@
  * Each batch carries `frame`, the number of rAF flushes so far. An eager flush
  * keeps the number, so the worker joins it with the rest of that frame.
  *
+ * Batches are compact (src/types/batch.ts): a call appends a header and its
+ * number arguments to one array and any other argument to a second one. No
+ * object per call, no timestamp per call (one per frame), and the canvas is
+ * looked up once per batch, not per call.
+ *
  * ── Data flow ────────────────────────────────────────────────────────────────
- *   Prototype intercept → commandQueue[] → rAF drain → postMessage(batch)
+ *   Prototype intercept → record() into nums[]/other[] → rAF drain → postMessage(batch)
  *   → content/index.ts → Port.postMessage → background/index.ts → History (frames)
  */
 
@@ -36,7 +41,8 @@ import {
   type PageCanvasMetaMessage,
   type PageCommandBatchMessage,
 } from '../types/messages';
-import type { CanvasCommand, CapturedCommand, SerializedRef } from '../types/canvas-commands';
+import type { SerializedRef } from '../types/canvas-commands';
+import { ARGC_SPAN, MAX_ARGS, METHOD_SPAN } from '../types/batch';
 
 // ─── Capture Flag ────────────────────────────────────────────────────────────
 
@@ -126,17 +132,14 @@ function getSerializedRef(obj: object): SerializedRef {
   return { __type: 'SerializedRef', refId: entry.refId, originalType, data };
 }
 
-/** Primitive pass-through; objects become opaque SerializedRef tokens. */
-function serializeArgs(args: any[]): any[] {
-  return args.map((arg) => {
-    if (arg === null || arg === undefined) return arg;
-    // Number arrays (e.g. setLineDash([4, 2])) structured-clone fine on
-    // their own; wrapping them as a ref breaks replay, which needs a real
-    // iterable array back.
-    if (Array.isArray(arg) && arg.every((item) => typeof item === 'number')) return arg;
-    if (typeof arg === 'object' || typeof arg === 'function') return getSerializedRef(arg);
-    return arg;
-  });
+/** A non-number argument as it is sent: primitives as-is, objects become opaque SerializedRef tokens. */
+function serializeOther(arg: unknown): unknown {
+  if (arg === null || (typeof arg !== 'object' && typeof arg !== 'function')) return arg;
+  // Number arrays (e.g. setLineDash([4, 2])) structured-clone fine on
+  // their own; wrapping them as a ref breaks replay, which needs a real
+  // iterable array back.
+  if (Array.isArray(arg) && arg.every((item) => typeof item === 'number')) return arg;
+  return getSerializedRef(arg);
 }
 
 // ─── Micro-queue & rAF batching ──────────────────────────────────────────────
@@ -144,24 +147,38 @@ function serializeArgs(args: any[]): any[] {
 /**
  * Maximum commands buffered before forcing an eager flush.
  * Protects against synchronous bursts (e.g. procedural map generation) that
- * could fill memory before the next rAF callback fires.
+ * could fill memory before the next rAF callback fires. 4096, not 500: a
+ * compact batch that size is ~30k numbers, and fewer messages per frame
+ * measured faster (docs/PERF.md).
  */
-const MAX_BATCH_SIZE = 500;
+const MAX_BATCH_SIZE = 4096;
 
-let commandQueue: CapturedCommand[] = [];
+/** method index → name, sent with every batch (see CommandBatch). */
+const METHODS: string[] = [];
+
+let nums: number[] = [];
+let other: unknown[] = [];
+let queued = 0;
 let rafPending = false;
 /** rAF flushes so far: the frame number of the commands now queued. */
 let frameSeq = 0;
+/** performance.now() at the first command of the frame now being recorded. */
+let frameTime = 0;
+/** Context of the previous recorded call in this batch; cleared per flush, so no canvas is kept alive. */
+let lastCtx: Ctx2D | null = null;
 
-/** Flush the accumulated queue in a single postMessage; `endOfFrame` for the rAF flush. */
+/** Flush the accumulated batch in a single postMessage; `endOfFrame` for the rAF flush. */
 function flushQueue(endOfFrame: boolean): void {
-  if (commandQueue.length > 0) {
+  if (queued > 0) {
     const msg: PageCommandBatchMessage = {
       [PAGE_MESSAGE_SENTINEL]: true,
       type: 'CANVAS_COMMAND_BATCH',
-      payload: { frame: frameSeq, commands: commandQueue },
+      payload: { frame: frameSeq, time: frameTime, methods: METHODS, nums, other },
     };
-    commandQueue = [];
+    nums = [];
+    other = [];
+    queued = 0;
+    lastCtx = null; // every batch starts with its canvas
     // targetOrigin '*' is safe here: the content script validates the sentinel
     // and ONLY the isolated-world listener receives it — the host page cannot
     // intercept its own messages in a meaningful way because it already has full
@@ -175,35 +192,40 @@ function flushQueue(endOfFrame: boolean): void {
   }
 }
 
-/** Enqueue a command; schedule a rAF drain if one isn't already pending. */
-function enqueue(command: CapturedCommand): void {
-  if (!isCapturing) return;
-
-  commandQueue.push(command);
+/**
+ * Appends one call to the batch and schedules the rAF drain. `args` is only
+ * read, never kept. Called only while capturing.
+ */
+function record(ctx: Ctx2D, method: number, args: ArrayLike<unknown>): void {
+  if (ctx !== lastCtx) {
+    // Before the call's header, so CANVAS_META goes out ahead of a canvas's first recorded batch.
+    nums.push(-1 - getCanvasId(ctx.canvas));
+    lastCtx = ctx;
+  }
+  const argc = Math.min(args.length, MAX_ARGS);
+  const at = nums.length;
+  nums.push(0);
+  let mask = 0;
+  for (let i = 0; i < argc; i++) {
+    const v = args[i];
+    if (typeof v === 'number') { nums.push(v); mask |= 1 << i; }
+    else other.push(serializeOther(v));
+  }
+  nums[at] = method + METHOD_SPAN * (argc + ARGC_SPAN * mask);
 
   if (!rafPending) {
     rafPending = true;
+    frameTime = performance.now();
     requestAnimationFrame(() => flushQueue(true));
   }
-
   // Eager flush on burst to prevent unbounded memory growth; the frame stays open
-  if (commandQueue.length >= MAX_BATCH_SIZE) flushQueue(false);
+  if (++queued >= MAX_BATCH_SIZE) flushQueue(false);
 }
 
-// ─── Command Builder ─────────────────────────────────────────────────────────
-
-/** Stamps timestamp and canvasId onto a command and enqueues it. */
-function emitCommand(basePayload: CanvasCommand, canvas: AnyCanvas): void {
-  // Before getCanvasId, so CANVAS_META goes out with a canvas's first *recorded* command.
-  if (!isCapturing) return;
-
-  const command = {
-    ...basePayload,
-    timestamp: performance.now(),
-    canvasId:  getCanvasId(canvas),
-  } as CapturedCommand;
-
-  enqueue(command);
+/** Index of a method name in METHODS (both prototypes share names). */
+function methodId(name: string): number {
+  const i = METHODS.indexOf(name);
+  return i >= 0 ? i : METHODS.push(name) - 1;
 }
 
 // ─── getContext: 2d only ─────────────────────────────────────────────────────
@@ -231,52 +253,42 @@ for (const proto of [HTMLCanvasElement.prototype, OffscreenCanvas.prototype] as 
 
 // ─── Every method and setter on both 2D context prototypes ───────────────────
 
-/** Wrapped by hand below (drawImage arity variants). */
-const EXPLICIT = new Set(['constructor', 'drawImage']);
+/** A setter's value, passed to record() without allocating an array per call. */
+const ONE: unknown[] = [undefined];
 
 for (const proto of PROTOS) {
   for (const name of Object.getOwnPropertyNames(proto)) {
-    if (EXPLICIT.has(name)) continue;
+    if (name === 'constructor') continue;
     const descriptor = Object.getOwnPropertyDescriptor(proto, name)!;
 
     if (typeof descriptor.value === 'function') {
       // Read-only methods (READ_ONLY_METHODS) are recorded too; replay skips them.
+      // drawImage too: its arity variant (drawImage:3/5/9) is derived from argc when decoding.
       const original = descriptor.value;
-      proto[name] = function (this: Ctx2D, ...args: any[]) {
+      const id = methodId(name);
+      proto[name] = function (this: Ctx2D, ...args: unknown[]) {
         // ❗ Execute original FIRST — always — even if capture is off.
         //    We never sacrifice correctness of the host page.
         const result = original.apply(this, args);
-        emitCommand({ method: name, args: serializeArgs(args) } as any, this.canvas);
+        if (isCapturing) record(this, id, args);
         return result;
       };
     } else if (descriptor.set) {
       // The getter-only `canvas` has no setter and is left alone.
       const originalSet = descriptor.set;
+      const id = methodId(`set:${name}`);
       Object.defineProperty(proto, name, {
         ...descriptor,
-        set(this: Ctx2D, val: any) {
+        set(this: Ctx2D, val: unknown) {
           originalSet.call(this, val);
-          const serializedVal = (typeof val === 'object' && val !== null)
-            ? getSerializedRef(val)
-            : val;
-          emitCommand({ method: `set:${name}`, value: serializedVal } as any, this.canvas);
+          if (!isCapturing) return;
+          ONE[0] = val;
+          record(this, id, ONE);
+          ONE[0] = undefined;
         },
       });
     }
   }
-
-  // ── drawImage (three arity overloads) ──────────────────────────────────
-  const originalDrawImage = proto.drawImage;
-  proto.drawImage = function (this: Ctx2D, ...args: any[]) {
-    const result = originalDrawImage.apply(this, args);
-
-    let variant: 'drawImage:3' | 'drawImage:5' | 'drawImage:9' = 'drawImage:3';
-    if (args.length >= 9) variant = 'drawImage:9';
-    else if (args.length >= 5) variant = 'drawImage:5';
-
-    emitCommand({ method: variant, args: serializeArgs(args) } as any, this.canvas);
-    return result;
-  };
 }
 
 // ─── Init ────────────────────────────────────────────────────────────────────
