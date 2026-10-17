@@ -79,6 +79,10 @@ Intermediate runs: 2 × 20 s each, same load, compared with the run before it. T
 | Replay continues from the previous cursor when scrubbing forward in the same frame (`f13f4b0`) | Scrub step 6.65 → 3.99 ms (p95 14.4 → 4.9 ms); panel main thread per step 6.3 → 3.2 ms |
 | Count updates re-render only the timeline: `useFrames` in its own component, numeric selectors, unchanged canvas list kept (`7b837b2`) | Render-count probe, 5 s pinned while recording: `PanelApp` 32 → 0, `PanelHeader` 48 → 0, `CommandList` 32 → 0, `ReplayCanvas` 48 → 0, `TimelineSlider` 32 → 16 (its range does change). Time: within noise after virtualization (pinned 7 → 6.5 ms/s) |
 
+| Lint in the panel (`useFindings`), live lint throttled to once per second | Live panel main thread, same load, 3 × 15 s, back to back on a machine ~1.6× slower than the "After" runs above: lint off 50 / 51 ms/s, lint on 57 / 58 ms/s (**+7 ms/s**). Unthrottled it was 67 / 70 ms/s: each live update fetched the previous frame as well. Pinned (7–9 ms/s), frame switch (27 ms) and scrub step (5.3 ms) did not change. `lintFrame` alone: 3.6 ms median on a 7,000-command frame in Node |
+
+**Why the "After" table was not re-used for this change:** the 3 × 30 s run before it had the page without the extension at 6.36 ms per frame (3.73 ms in the "After" run) and live panel 77–79 ms/s with lint on, so absolute numbers on this machine at that moment do not compare with the table. The lint cost is the A/B pair above.
+
 **Measured and not kept:**
 
 | Tried | Result |

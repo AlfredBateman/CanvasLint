@@ -47,6 +47,7 @@ export function TimelineSlider() {
   const cursor = usePanelStore((s) => s.frameCursor);
   const commandCount  = usePanelStore((s) => s.frame?.frame.commands.length ?? 0);
   const commandCursor = usePanelStore((s) => s.commandCursor);
+  const linted = usePanelStore((s) => s.lintedFrames);
   const { setFrameCursor, setCommandCursor } = usePanelStore(selectActions);
 
   const first = range?.firstId ?? 0;
@@ -86,6 +87,7 @@ export function TimelineSlider() {
   const pad   = (n: number) => String(n).padStart(width, '0');
   const span  = Math.max(0, last - first);
   const tick  = tickEvery(span);
+  const marked = Object.entries(linted).filter(([id, n]) => n > 0 && Number(id) >= first && Number(id) <= last);
 
   // Position shading + ruler spacing, as percentages of the track
   const trackStyle = {
@@ -124,6 +126,19 @@ export function TimelineSlider() {
           aria-label={`Timeline — ${stepLabel}`}
           aria-valuetext={stepLabel}
         />
+
+        {marked.length > 0 && (
+          <div className="timeline-bar__marks" role="img" aria-label={`Frames with lint findings: ${marked.map(([id]) => id).join(', ')}`}>
+            {marked.map(([id, n]) => (
+              <span
+                key={id}
+                className="timeline-mark"
+                style={{ left: span > 0 ? `${((Number(id) - first) / span) * 100}%` : '0%' }}
+                title={`Frame #${id}: ${n} finding${n > 1 ? 's' : ''}`}
+              />
+            ))}
+          </div>
+        )}
 
         <div className="timeline-bar__scale" aria-hidden="true">
           <span>{isLive ? 'following newest frame' : `frame #${value}`}</span>

@@ -9,8 +9,24 @@ Chrome extension that does that: it records every `CanvasRenderingContext2D`
 call a page makes, replays them into a DevTools panel, and lets you drag a
 slider through the command history.
 
-It is not an accessibility or DOM linter, despite the name — that's a leftover
-from an earlier scaffold this project was built on top of.
+It also lints the recorded drawing calls (seven rules, below). It is not an
+accessibility or DOM linter.
+
+### Lint rules
+
+They run in the panel, on the frame you have selected, and show up in the
+**Findings** tab. Each links to MDN. The thresholds are starting points, not
+measured values; they are constants at the top of each file in `src/lint/`.
+
+| Id | Severity | What it flags |
+|---|---|---|
+| L001 `bitmap-dpr-mismatch` | warning | bitmap size is not CSS size × `devicePixelRatio` (likely blurry) |
+| L002 `redundant-state-set` | info | a context property set to the value it already has, with no draw in between |
+| L003 `unbalanced-save-restore` | error | `restore()` at depth 0, or a frame that ends with an unmatched `save()` |
+| L004 `readback-without-hint` | warning | `getImageData` called repeatedly on a context without `willReadFrequently` |
+| L005 `shadow-in-hot-path` | warning | `shadowBlur > 0` while 100+ draw calls run |
+| L006 `fractional-drawimage` | info | non-integer `drawImage` destination x/y |
+| L007 `static-redraw` | info, **heuristic** | the frame's commands are identical to the previous frame's |
 
 ---
 

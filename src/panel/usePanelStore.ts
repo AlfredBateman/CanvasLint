@@ -23,6 +23,7 @@
 
 import { create } from 'zustand';
 
+import type { Finding } from '../lint';
 import type { ConnectionStatus, RecordingStatus, ReplayWarning } from '../types/app-state';
 import type { CanvasMeta, Requests } from '../types/messages';
 
@@ -45,6 +46,8 @@ export interface CaptureSlice {
   interrupted:      boolean;
   /** Bumped by every snapshot / count message, so even a full history (constant count) triggers a refresh. */
   updates:          number;
+  /** Bumped by every snapshot and reset: frame ids may restart after one. */
+  epoch:            number;
   /** Issues from the latest replay. */
   warnings:         ReplayWarning[];
 }
@@ -56,6 +59,10 @@ export interface UISlice {
   frameCursor:   number | null;
   frame:         LoadedFrame | null;
   commandCursor: number | null;
+  /** Lint findings of the loaded frame. */
+  findings:      Finding[];
+  /** Finding count per frame id, for the frames of this canvas linted so far (the timeline markers). */
+  lintedFrames:  Record<number, number>;
 }
 
 // ─── Actions ─────────────────────────────────────────────────────────────────
@@ -82,6 +89,8 @@ export interface PanelActions {
   setFrameCursor:   (frameId: number | null) => void;
   setFrame:         (frame: LoadedFrame | null) => void;
   setCommandCursor: (index: number | null) => void;
+  /** `frameId` null: no frame is loaded. */
+  setFindings:      (frameId: number | null, findings: Finding[]) => void;
 
   /** Clears all capture + UI state (the worker is told separately). */
   hardReset: () => void;
@@ -99,6 +108,7 @@ const INITIAL_CAPTURE: CaptureSlice = {
   recordingStatus:  'idle',
   interrupted:      false,
   updates:          0,
+  epoch:            0,
   warnings:         [],
 };
 
@@ -109,6 +119,8 @@ const INITIAL_UI: UISlice = {
   frameCursor:   null,
   frame:         null,
   commandCursor: null,
+  findings:      [],
+  lintedFrames:  {},
 };
 
 // ─── Store ────────────────────────────────────────────────────────────────────
@@ -124,7 +136,7 @@ export const usePanelStore = create<PanelStore>()((set) => ({
     setDisconnected: () => set({ status: 'disconnected' }),
     setConnError:    (msg) => set({ status: 'error', errorMessage: msg }),
 
-    applySnapshot: (payload) => set((s) => ({ ...payload, updates: s.updates + 1 })),
+    applySnapshot: (payload) => set((s) => ({ ...payload, updates: s.updates + 1, epoch: s.epoch + 1 })),
     applyCount:    (payload) => set((s) => ({ ...payload, updates: s.updates + 1 })),
     setRecordingStatus: (recordingStatus) => set({ recordingStatus }),
     setWarnings:        (warnings) => set({ warnings }),
@@ -134,7 +146,7 @@ export const usePanelStore = create<PanelStore>()((set) => ({
       canvases: JSON.stringify(canvases) === JSON.stringify(s.canvases) ? s.canvases : canvases,
       canvasId: s.canvasId ?? canvases[0]?.canvasId ?? null,
     })),
-    selectCanvas: (canvasId) => set({ canvasId, frameRange: null, frameCursor: null, frame: null, commandCursor: null }),
+    selectCanvas: (canvasId) => set({ canvasId, frameRange: null, frameCursor: null, frame: null, commandCursor: null, findings: [], lintedFrames: {} }),
     setFrameRange:    (frameRange) => set({ frameRange }),
     setFrameCursor:   (frameCursor) => set({ frameCursor, commandCursor: null }),
     setFrame:         (frame) => set({ frame }),
@@ -144,7 +156,20 @@ export const usePanelStore = create<PanelStore>()((set) => ({
       frameCursor: s.frameCursor ?? (commandCursor === null ? null : s.frame?.frame.id ?? null),
     })),
 
-    hardReset: () => set((s) => ({ ...INITIAL_CAPTURE, ...INITIAL_UI, updates: s.updates + 1 })),
+    // The live frame is re-linted on every update: keep the old objects when nothing changed, so subscribers don't re-render.
+    setFindings: (frameId, findings) => set((s) => {
+      const same = findings.length === s.findings.length
+        && findings.every((f, i) => f.ruleId === s.findings[i].ruleId && f.frameId === s.findings[i].frameId
+          && f.message === s.findings[i].message && f.commandIndices.length === s.findings[i].commandIndices.length);
+      const counted = frameId === null || s.lintedFrames[frameId] === findings.length;
+      if (same && counted) return s;
+      return {
+        findings: same ? s.findings : findings,
+        lintedFrames: counted || frameId === null ? s.lintedFrames : { ...s.lintedFrames, [frameId]: findings.length },
+      };
+    }),
+
+    hardReset: () => set((s) => ({ ...INITIAL_CAPTURE, ...INITIAL_UI, updates: s.updates + 1, epoch: s.epoch + 1 })),
   },
 }));
 

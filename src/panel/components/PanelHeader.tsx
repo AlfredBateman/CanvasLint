@@ -29,6 +29,7 @@ export function PanelHeader({
   const isConnected = connectionStatus === 'connected';
   const canvases = usePanelStore((s) => s.canvases);
   const canvasId = usePanelStore((s) => s.canvasId);
+  const findingCount = usePanelStore((s) => s.findings.length);
   const { selectCanvas } = usePanelStore(selectActions);
 
   return (
@@ -61,6 +62,7 @@ export function PanelHeader({
 
       <div className="panel-header__stats">
         <span className={`stat${warningCount > 0 ? ' stat--fault' : ''}`}>warn <b>{warningCount}</b></span>
+        <span className="stat" title="Lint findings in the selected frame">findings <b>{findingCount}</b></span>
         {bufferHasWrapped && (
           <span className="stat stat--fault" title="History full — oldest frames dropped">
             buffer wrapped

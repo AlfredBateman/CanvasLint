@@ -158,6 +158,9 @@ button { font: inherit; color: inherit; }
 }
 .timeline-slider:disabled::-webkit-slider-thumb { background: var(--fg-3); }
 
+.timeline-bar__marks { position: relative; height: 6px; }
+.timeline-mark { position: absolute; top: 0; width: 2px; height: 6px; margin-left: -1px; background: var(--fg); }
+
 .timeline-bar__scale { display: flex; justify-content: space-between; font-size: 9px; color: var(--fg-3); }
 
 /* ─── Worker-restart notice ──────────────────────────────────────────────── */
@@ -193,6 +196,28 @@ button { font: inherit; color: inherit; }
   flex-shrink: 0;
 }
 .pane__meta { color: var(--fg-3); font-weight: 400; }
+
+/* Tabs in the left pane header */
+.pane__tabs { justify-content: flex-start; gap: 0; padding: 0; }
+.pane__tab {
+  padding: 6px 12px;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  color: var(--fg-3);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+.pane__tab:hover { color: var(--fg); }
+.pane__tab[aria-selected='true'] { color: var(--fg); border-bottom-color: var(--fg); }
+.pane__count { font-weight: 400; }
+
+.pane__body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.pane__body[hidden] { display: none; }
 .pane__select { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); text-transform: none; }
 
 /* ─── Command list ───────────────────────────────────────────────────────── */
@@ -221,6 +246,46 @@ button { font: inherit; color: inherit; }
 
 .command-item__index { min-width: 24px; text-align: right; color: var(--fg-3); font-size: 9px; }
 .command-item__label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ─── Findings ───────────────────────────────────────────────────────────── */
+.findings { flex: 1; overflow-y: auto; }
+.findings ul { list-style: none; }
+.findings__empty { padding: 12px; color: var(--fg-2); }
+.findings__note { padding: 6px 12px; color: var(--fg-3); font-size: 10px; line-height: 1.5; }
+
+.findings__group {
+  padding: 6px 12px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fg-2);
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--line);
+}
+.findings__group span { color: var(--fg-3); font-weight: 400; }
+.findings__group--error { color: var(--red); }
+
+.finding { display: flex; align-items: flex-start; border-bottom: 1px solid var(--line); }
+.finding__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 12px;
+  background: transparent;
+  border: none;
+  border-left: 2px solid transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.finding__body:hover:not(:disabled) { background: var(--bg-3); }
+.finding__body[aria-current='true'] { background: var(--bg-3); border-left-color: var(--red); }
+.finding__body:disabled { cursor: default; }
+.finding__rule  { font-weight: 700; }
+.finding__msg   { color: var(--fg-2); line-height: 1.5; }
+.finding__where { color: var(--fg-3); font-size: 10px; }
+.finding__docs  { padding: 6px 12px 6px 0; color: var(--fg-2); font-size: 10px; }
 
 /* ─── Replay canvas ──────────────────────────────────────────────────────── */
 .replay-canvas-container {

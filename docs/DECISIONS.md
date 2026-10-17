@@ -29,6 +29,19 @@ Coverage comes from enumerating `Object.getOwnPropertyNames()` of `CanvasRenderi
 
 **Replay:** it only knows the typed variants in `src/types/canvas-commands.ts`. Newly captured methods and setters such as `roundRect`, `reset` and `set:filter` are recorded but replay as `unknown-command` warnings (S14).
 
+## Lint engine
+
+**Decision:** rules are pure functions in `src/lint/` (`check(frame, canvasMeta, prevFrame?) → Finding[]`, no DOM, no `chrome.*`). The panel runs them on the loaded frame (`useFindings`), never the worker or the page, so capture cost does not change. The data is what is already recorded: `getImageData` and the other read-only methods are captured (see above), `CANVAS_META` carries the size, DPR and context attributes.
+
+**Limits that come from the data, not from the rules:**
+- Only the selected frame is linted. The timeline markers therefore cover frames that were selected or followed live, not the whole history. Linting every frame would mean fetching up to 10,000 of them into the panel.
+- Rules see one frame. Context state set in an earlier frame is unknown, so L002 never flags the first assignment of a property, L003's depth starts at 0 and L005's `shadowBlur` starts at 0.
+- `CANVAS_META` is read at the canvas's first recorded command and later resizes or DPR changes are not tracked, so L001 judges the canvas as it was then.
+- L002 compares values literally (`'#f00'` and `'red'` differ). L007 compares calls and arguments, not pixels: a `drawImage` source or a gradient can change without changing a command, and a gradient created per frame always differs (new ref id), so L007 can miss and can over-report. It is labeled as a heuristic.
+- A frame that hit the history's byte cap is cut short, so L003's "ends with an unmatched save" and L007 skip it. The newest frame of a >4096-command burst is re-linted as it grows.
+
+**Cost:** 3.6 ms median (p95 6.6 ms) for `lintFrame` on a 7,000-command frame with an identical previous frame (the worst case, since L007 serializes both), measured in Node with vitest, not in the panel. In live mode the loaded frame is linted at most once a second, and only when its id or length changed; the previous frame (for L007) is fetched once per lint. Measured in the panel with the bench load: +7 ms/s of main thread (docs/PERF.md).
+
 ## Capture history and the idle-killed worker (S6, S7, idle kill)
 
 **Decision:** the history stays in the service worker's memory. An open panel pings the worker every 20 s, and a worker that restarts anyway says so: the panel shows "capture was interrupted".
