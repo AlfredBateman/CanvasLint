@@ -6,7 +6,8 @@ import { fileURLToPath } from 'url';
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 
 // https://vitejs.dev/config/
-export default defineConfig({
+// Source maps and the dist/ wipe are dev-only: `npm run dev` passes --mode development.
+export default defineConfig(({ mode }) => ({
   plugins: [react()],
 
   // Files in public/ are copied to dist/ as-is (no hashing)
@@ -21,10 +22,10 @@ export default defineConfig({
 
   build: {
     outDir: 'dist',
-    emptyOutDir: true,
-    sourcemap: true,
+    emptyOutDir: mode !== 'development', // dev builds run in parallel; scripts/dev.mjs empties dist once
+    sourcemap: mode === 'development',
 
-    rollupOptions: {
+    rolldownOptions: {
       /**
        * Extension entry points:
        *  - devtools/index.html  → DevTools bootstrap page
@@ -55,5 +56,5 @@ export default defineConfig({
       },
     },
   },
-});
+}));
 

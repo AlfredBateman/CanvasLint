@@ -3,12 +3,16 @@
   "version": "1.0.0",
   "description": "CanvasLint — A DevTools browser extension for debugging HTML5 Canvas 2D rendering",
   "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
   "scripts": {
-    "dev": "vite build --watch & vite build -c vite.config.content.ts --watch & vite build -c vite.config.inject.ts --watch",
+    "dev": "node scripts/dev.mjs",
     "build": "vite build && vite build -c vite.config.content.ts && vite build -c vite.config.inject.ts",
     "preview": "npm run build && echo 'Load the dist/ folder as an unpacked extension'",
     "type-check": "tsc --noEmit",
-    "lint": "eslint src --ext .ts,.tsx",
+    "lint": "eslint src",
     "test": "vitest run --passWithNoTests && playwright test",
     "test:e2e": "playwright test"
   },
@@ -18,19 +22,19 @@
     "zustand": "^5.0.12"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.0",
     "@playwright/test": "^1.64.1",
-    "@types/chrome": "^0.0.279",
+    "@types/chrome": "^0.3.5",
     "@types/node": "^25.5.0",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
-    "@typescript-eslint/eslint-plugin": "^7.13.1",
-    "@typescript-eslint/parser": "^7.13.1",
-    "@vitejs/plugin-react": "^4.3.1",
-    "eslint": "^8.57.0",
-    "eslint-plugin-react-hooks": "^4.6.2",
-    "eslint-plugin-react-refresh": "^0.4.7",
-    "typescript": "^5.5.3",
-    "vite": "^5.3.3",
-    "vitest": "^2.1.9"
+    "@vitejs/plugin-react": "^6.1.2",
+    "eslint": "^10.13.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.5.7",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.71.2",
+    "vite": "^8.3.4",
+    "vitest": "^4.1.12"
   }
 }

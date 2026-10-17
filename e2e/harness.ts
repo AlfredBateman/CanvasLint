@@ -7,10 +7,11 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export { expect };
 
-const ROOT = path.resolve(__dirname, '..');
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const DIST = path.join(ROOT, 'dist');
 const PAGE_DIRS = [path.join(ROOT, 'e2e', 'pages'), path.join(ROOT, 'demo')];
 

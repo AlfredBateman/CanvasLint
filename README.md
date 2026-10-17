@@ -42,7 +42,7 @@ telemetry style, with honest empty states instead of placeholder content.
 
 ## Build from source
 
-Requires Node 18+.
+Requires Node 20.19+ (or 22.12+).
 
 ```bash
 npm ci
