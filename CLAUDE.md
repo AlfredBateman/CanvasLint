@@ -19,6 +19,9 @@ Run `npm run type-check`, `npm run lint`, `npm run build`, and `npm test` once i
 - Never claim something is fixed without evidence: a test, a probe, or a measured number.
 - Do not invent performance numbers.
 
+## Bench (manual, not in CI)
+Run `npm run bench` before committing a change to `src/inject/`, `src/content/`, `src/background/`, `src/types/batch.ts`, the command list or the replay engine. It rebuilds `dist/`, then runs `demo/bench.html` 3 × 30 s without and with the extension (about 6 min) and prints medians as JSON. Run it with the machine idle and on AC power, and compare against the "After" table in `docs/PERF.md`. A median more than 10 % worse than that table (the spread between runs there was under 5 %) is a regression: re-run once, and if it holds, fix it or record it in `docs/PERF.md` with the reason. `npm run bench -- <seconds> <repeats> "<query>"` changes duration, repeats and load (`rects`, `lines`, `saves`).
+
 ## Ledger
 After each prompt, update `docs/LEDGER.md` (tick items, add the commit hash).
 
