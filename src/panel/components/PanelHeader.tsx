@@ -1,11 +1,11 @@
 // Using React 18 JSX transform
 import type { ConnectionStatus } from '../../types/app-state';
+import { usePanelStore, selectActions } from '../usePanelStore';
 
 interface PanelHeaderProps {
-  errorCount:        number;
   warningCount:      number;
-  isAnalysing:       boolean;
-  onRunAnalysis:     () => void;
+  recording:         boolean;
+  onToggleRecording: () => void;
   onHardReset:       () => void;
   connectionStatus:  ConnectionStatus;
   bufferHasWrapped:  boolean;
@@ -19,15 +19,17 @@ const CONNECTION_LABEL: Record<ConnectionStatus, string> = {
 };
 
 export function PanelHeader({
-  errorCount,
   warningCount,
-  isAnalysing,
-  onRunAnalysis,
+  recording,
+  onToggleRecording,
   onHardReset,
   connectionStatus,
   bufferHasWrapped,
 }: PanelHeaderProps) {
   const isConnected = connectionStatus === 'connected';
+  const canvases = usePanelStore((s) => s.canvases);
+  const canvasId = usePanelStore((s) => s.canvasId);
+  const { selectCanvas } = usePanelStore(selectActions);
 
   return (
     <header className="panel-header">
@@ -41,13 +43,26 @@ export function PanelHeader({
         >
           {CONNECTION_LABEL[connectionStatus]}
         </span>
+        {canvases.length > 0 && (
+          <select
+            className="pane__select"
+            aria-label="Canvas"
+            value={canvasId ?? ''}
+            onChange={(e) => selectCanvas(Number(e.target.value))}
+          >
+            {canvases.map((c) => (
+              <option key={c.canvasId} value={c.canvasId}>
+                #{c.canvasId} · {c.width}×{c.height} · {c.kind === 'OffscreenCanvas' ? 'offscreen 2d' : '2d'}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
 
       <div className="panel-header__stats">
-        <span className={`stat${errorCount > 0 ? ' stat--fault' : ''}`}>err <b>{errorCount}</b></span>
         <span className={`stat${warningCount > 0 ? ' stat--fault' : ''}`}>warn <b>{warningCount}</b></span>
         {bufferHasWrapped && (
-          <span className="stat stat--fault" title="Circular buffer wrapped — oldest commands dropped">
+          <span className="stat stat--fault" title="History full — oldest frames dropped">
             buffer wrapped
           </span>
         )}
@@ -55,13 +70,13 @@ export function PanelHeader({
 
       <div className="panel-header__actions">
         <button
-          className={`btn${isAnalysing ? '' : ' btn--rec'}`}
-          onClick={onRunAnalysis}
+          className={`btn${recording ? '' : ' btn--rec'}`}
+          onClick={onToggleRecording}
           disabled={!isConnected}
-          aria-label={isAnalysing ? 'Pause recording' : 'Start recording'}
-          title={isAnalysing ? 'Pause recording' : 'Start recording'}
+          aria-label={recording ? 'Pause recording' : 'Start recording'}
+          title={recording ? 'Pause recording' : 'Start recording'}
         >
-          {isAnalysing ? '■ Pause' : '● Rec'}
+          {recording ? '■ Pause' : '● Rec'}
         </button>
 
         <button

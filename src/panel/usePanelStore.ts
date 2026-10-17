@@ -17,6 +17,7 @@
  * ── Cursor semantics ──────────────────────────────────────────────────────────
  * `frameCursor`   null = live (follow the newest frame), else a frame id.
  * `commandCursor` null = the whole frame, else replay its commands 0..N.
+ *                 Setting it in live mode pins the loaded frame.
  * The panel holds one frame at a time (`frame`), fetched with GET_FRAME.
  */
 
@@ -133,7 +134,11 @@ export const usePanelStore = create<PanelStore>()((set) => ({
     setFrameRange:    (frameRange) => set({ frameRange }),
     setFrameCursor:   (frameCursor) => set({ frameCursor, commandCursor: null }),
     setFrame:         (frame) => set({ frame }),
-    setCommandCursor: (commandCursor) => set({ commandCursor }),
+    // Selecting a command pins its frame, so live mode can't swap the frame under the selection.
+    setCommandCursor: (commandCursor) => set((s) => ({
+      commandCursor,
+      frameCursor: s.frameCursor ?? (commandCursor === null ? null : s.frame?.frame.id ?? null),
+    })),
 
     hardReset: () => set((s) => ({ ...INITIAL_CAPTURE, ...INITIAL_UI, updates: s.updates + 1 })),
   },

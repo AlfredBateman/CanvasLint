@@ -2,9 +2,11 @@
  * CommandList.tsx
  *
  * The loaded frame's commands, in order. Clicking one replays the frame up to
- * and including it; clicking it again replays the whole frame.
+ * and including it; clicking it again replays the whole frame. The selection
+ * is the command cursor the timeline's command slider moves too.
  */
 
+import { useEffect, useRef } from 'react';
 import { usePanelStore, selectActions } from '../usePanelStore';
 import type { CanvasCommand, SerializedRef } from '../../types/canvas-commands';
 
@@ -21,6 +23,11 @@ export function CommandList() {
   const hasFrames     = usePanelStore((s) => s.frameRange !== null);
   const commandCursor = usePanelStore((s) => s.commandCursor);
   const { setCommandCursor } = usePanelStore(selectActions);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    listRef.current?.querySelector('.command-item--selected')?.scrollIntoView({ block: 'nearest' });
+  }, [commandCursor]);
 
   if (!loaded) {
     return <p className="command-list__empty">{hasFrames ? 'This frame was evicted.' : 'No frames captured yet.'}</p>;
@@ -30,7 +37,7 @@ export function CommandList() {
   const end = commandCursor ?? commands.length - 1;
 
   return (
-    <div className="command-list" role="list" aria-label="Frame commands">
+    <div ref={listRef} className="command-list" role="list" aria-label="Frame commands">
       {commands.map((cmd, i) => (
         <button
           key={i}

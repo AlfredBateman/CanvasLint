@@ -10,15 +10,32 @@
  * Arrow keys nudge by 1 frame. Shift+Arrow nudges by 10.
  * Home/End jump to the oldest frame / back to live.
  *
+ * A second slider steps through the commands of the loaded frame; it shares
+ * the command cursor with the command list.
+ *
  * ── Performance ───────────────────────────────────────────────────────────────
- * onChange fires on every pixel of drag; it is debounced at 50 ms so each
- * stop fetches one frame.
+ * onChange fires on every pixel of drag; the latest value is committed once
+ * per animation frame. Until then the thumb shows the dragged value, so React
+ * never snaps a controlled input back mid-drag.
  */
 
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePanelStore, selectActions } from '../usePanelStore';
 
-const DEBOUNCE_MS = 50;
+/** Shows the dragged value immediately and commits the latest one per animation frame. */
+function useRafCommit(commit: (v: number) => void): [number | null, (v: number) => void] {
+  const [pending, setPending] = useState<number | null>(null);
+  const raf = useRef(0);
+  const commitRef = useRef(commit);
+  useEffect(() => { commitRef.current = commit; });
+  useEffect(() => () => cancelAnimationFrame(raf.current), []);
+  const schedule = useCallback((v: number) => {
+    setPending(v);
+    cancelAnimationFrame(raf.current);
+    raf.current = requestAnimationFrame(() => { commitRef.current(v); setPending(null); });
+  }, []);
+  return [pending, schedule];
+}
 
 /** Ruler spacing: a power of ten that gives at most ~100 ticks across the track. */
 function tickEvery(max: number): number {
@@ -28,27 +45,30 @@ function tickEvery(max: number): number {
 export function TimelineSlider() {
   const range  = usePanelStore((s) => s.frameRange);
   const cursor = usePanelStore((s) => s.frameCursor);
-  const { setFrameCursor } = usePanelStore(selectActions);
-
-  const debounceRef = useRef<ReturnType<typeof setTimeout>>(null!);
+  const commandCount  = usePanelStore((s) => s.frame?.frame.commands.length ?? 0);
+  const commandCursor = usePanelStore((s) => s.commandCursor);
+  const { setFrameCursor, setCommandCursor } = usePanelStore(selectActions);
 
   const first = range?.firstId ?? 0;
   const last  = range?.lastId ?? 0;
   const count = range ? last - first + 1 : 0;
-  const value = Math.min(Math.max(cursor ?? last, first), last);
-  const isLive = cursor === null;
 
   // Back to live when moved onto the newest frame
   const move = useCallback((id: number) => {
     setFrameCursor(id >= last ? null : Math.max(first, id));
   }, [first, last, setFrameCursor]);
 
+  const [pendingFrame, scheduleFrame]     = useRafCommit(move);
+  const [pendingCommand, scheduleCommand] = useRafCommit(setCommandCursor);
+
+  const value = Math.min(Math.max(pendingFrame ?? cursor ?? last, first), last);
+  const isLive = cursor === null && pendingFrame === null;
+  const commandValue = pendingCommand ?? commandCursor ?? commandCount - 1;
+
   // ── Handlers ────────────────────────────────────────────────────────────
   const handleChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = Number(e.target.value);
-    clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => move(val), DEBOUNCE_MS);
-  }, [move]);
+    scheduleFrame(Number(e.target.value));
+  }, [scheduleFrame]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
     const step = e.shiftKey ? 10 : 1;
@@ -110,6 +130,25 @@ export function TimelineSlider() {
           <span>tick = {tick} frm</span>
         </div>
       </div>
+
+      <div className="timeline-bar__readout">
+        <span className="timeline-bar__label">cmd</span>
+        <output className="timeline-bar__command">
+          {commandCount > 0 ? `${commandValue + 1} / ${commandCount}` : '0 / 0'}
+        </output>
+      </div>
+      <input
+        type="range"
+        className="timeline-slider"
+        min={0}
+        max={Math.max(0, commandCount - 1)}
+        value={Math.max(0, commandValue)}
+        step={1}
+        disabled={commandCount === 0}
+        onChange={(e) => scheduleCommand(Number(e.target.value))}
+        aria-label="Command in frame"
+        aria-valuetext={`Command ${commandValue + 1} of ${commandCount}`}
+      />
     </div>
   );
 }

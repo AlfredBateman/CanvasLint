@@ -1,0 +1,138 @@
+import { test, expect, openCanvasPage } from './harness';
+import type { Page } from '@playwright/test';
+
+/** Replay canvas bitmap size and the RGBA of the given bitmap pixels. */
+function replayPixels(panel: Page, points: [number, number][]) {
+  return panel.locator('.replay-canvas').evaluate((c: HTMLCanvasElement, pts) => {
+    const ctx = c.getContext('2d')!;
+    return [c.width, c.height, ...pts.map(([x, y]) => [...ctx.getImageData(x, y, 1, 1).data])];
+  }, points);
+}
+
+/** Draws one frame per entry (an animation frame apart) on the page's canvas. */
+function drawFrames(page: Page, frames: ('fill' | 'put')[][]) {
+  return page.evaluate(async (fs) => {
+    const ctx = document.querySelector('canvas')!.getContext('2d')!;
+    for (const f of fs) {
+      for (const op of f) {
+        if (op === 'fill') ctx.fillRect(0, 0, 1, 1);
+        else ctx.putImageData(new ImageData(1, 1), 0, 0); // ImageData can't be replayed: one warning
+      }
+      await new Promise(requestAnimationFrame);
+    }
+  }, frames);
+}
+
+test('S14: two canvases on one page; the picker switches the replay', async ({ context, baseUrl, openPanel, tabId }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  const panel = await openPanel(await tabId(page));
+  await page.evaluate(() => {
+    const a = document.querySelector('canvas')!.getContext('2d')!; // 200×100
+    a.fillStyle = '#ff0000';
+    a.fillRect(0, 0, 200, 100);
+    const el = document.body.appendChild(document.createElement('canvas'));
+    el.width = 40;
+    el.height = 30;
+    const b = el.getContext('2d')!;
+    b.fillStyle = '#0000ff';
+    b.fillRect(0, 0, 40, 30);
+  });
+
+  // The replay bitmap is the selected source canvas's bitmap, not the pane's size.
+  await expect.poll(() => replayPixels(panel, [[199, 99]])).toEqual([200, 100, [255, 0, 0, 255]]);
+  await panel.getByLabel('Canvas', { exact: true }).selectOption({ label: '#1 · 40×30 · 2d' });
+  await expect.poll(() => replayPixels(panel, [[39, 29]])).toEqual([40, 30, [0, 0, 255, 255]]);
+  await panel.getByLabel('Canvas', { exact: true }).selectOption({ label: '#0 · 200×100 · 2d' });
+  await expect.poll(() => replayPixels(panel, [[199, 99]])).toEqual([200, 100, [255, 0, 0, 255]]);
+});
+
+test('S14: the replay stays correct after a panel resize and a DPR change', async ({ context, baseUrl, openPanel, tabId }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  const panel = await openPanel(await tabId(page));
+  await page.evaluate(() => {
+    const ctx = document.querySelector('canvas')!.getContext('2d')!;
+    ctx.fillStyle = '#ff0000';
+    ctx.fillRect(100, 50, 100, 50); // bottom-right quadrant only
+  });
+  const expected = [200, 100, [255, 0, 0, 255], [0, 0, 0, 0]];
+  const probe = () => replayPixels(panel, [[199, 99], [99, 49]]);
+  await expect.poll(probe).toEqual(expected);
+
+  const cdp = await context.newCDPSession(panel);
+  for (const [width, height, deviceScaleFactor] of [[800, 400, 2], [450, 600, 1], [1400, 900, 3]]) {
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile: false });
+    await panel.evaluate(() => new Promise(requestAnimationFrame));
+    expect(await probe()).toEqual(expected);
+    // CSS fits the element in its pane, keeping the aspect ratio.
+    const box = await panel.locator('.replay-canvas').evaluate((c) => {
+      const r = c.getBoundingClientRect();
+      const p = c.parentElement!.getBoundingClientRect();
+      return { fits: r.width <= p.width + 0.5 && r.height <= p.height + 0.5, aspect: r.width / r.height };
+    });
+    expect(box.fits).toBe(true);
+    expect(box.aspect).toBeCloseTo(2, 1);
+  }
+});
+
+test('S15: the warning count follows the replay while scrubbing frames and commands', async ({ context, baseUrl, openPanel, tabId }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  const panel = await openPanel(await tabId(page));
+  await drawFrames(page, [['fill', 'put'], ['fill']]);
+  await expect(panel.locator('.timeline-bar__total')).toHaveText('/ 0002 frm');
+
+  const warn = panel.locator('.stat', { hasText: 'warn' });
+  const frames = panel.getByLabel(/^Timeline/);
+  await expect(warn).toHaveText('warn 0'); // live: frame 2 is clean
+  for (let i = 0; i < 3; i++) {
+    await frames.press('Home');
+    await expect(warn).toHaveText('warn 1');
+    await frames.press('End');
+    await expect(warn).toHaveText('warn 0');
+  }
+
+  // Command stepper inside frame 1, synced with the command list.
+  await frames.press('Home');
+  const commands = panel.getByLabel('Command in frame');
+  await commands.press('Home');
+  await expect(warn).toHaveText('warn 0'); // only fillRect replayed
+  await expect(panel.locator('.command-item--selected .command-item__index')).toHaveText('000');
+  await panel.locator('.command-item').nth(1).click();
+  await expect(commands).toHaveValue('1');
+  await expect(panel.locator('.timeline-bar__command')).toHaveText('2 / 2');
+  await expect(warn).toHaveText('warn 1');
+});
+
+test('O7: the frame slider keeps the dragged value until the next animation frame commits it', async ({ context, baseUrl, openPanel, tabId }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  const panel = await openPanel(await tabId(page));
+  await drawFrames(page, [['fill'], ['fill'], ['fill']]);
+  await expect(panel.locator('.timeline-bar__total')).toHaveText('/ 0003 frm');
+
+  // Three input events in one task, as a fast drag produces: the thumb must not snap back in between.
+  const afterBurst = await panel.getByLabel(/^Timeline/).evaluate((input: HTMLInputElement) => {
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    for (const v of ['0', '1', '0']) {
+      setValue.call(input, v);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    return input.value;
+  });
+  expect(afterBurst).toBe('0');
+  await expect(panel.locator('.timeline-bar__step').first()).toHaveText('0001');
+  await expect(panel.getByLabel(/^Timeline/)).toBeEnabled();
+});
+
+test('S15: the newest frame is refetched when it grows after an eager flush', async ({ context, baseUrl, openPanel, tabId }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  const panel = await openPanel(await tabId(page));
+  // A long frame: its end-of-frame flush comes a second after the 500-command eager flush.
+  await page.evaluate(() => {
+    const raf = window.requestAnimationFrame;
+    window.requestAnimationFrame = (cb) => { window.requestAnimationFrame = raf; return setTimeout(cb, 1000); };
+    const ctx = document.querySelector('canvas')!.getContext('2d')!;
+    for (let i = 0; i < 600; i++) ctx.fillRect(i, 0, 1, 1);
+  });
+  await expect(panel.locator('.command-item')).toHaveCount(500);
+  await expect(panel.locator('.command-item')).toHaveCount(600);
+  await expect(panel.locator('.timeline-bar__total')).toHaveText('/ 0001 frm');
+});

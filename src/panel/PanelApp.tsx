@@ -26,10 +26,8 @@ export function PanelApp() {
   const warnings          = usePanelStore((s) => s.warnings);
   const bufferHasWrapped  = usePanelStore((s) => s.bufferHasWrapped);
   const interrupted       = usePanelStore((s) => s.interrupted);
-  const canvases          = usePanelStore((s) => s.canvases);
-  const canvasId          = usePanelStore((s) => s.canvasId);
   const commandCount      = usePanelStore((s) => s.frame?.frame.commands.length ?? 0);
-  const { hardReset, selectCanvas } = usePanelStore(selectActions);
+  const { hardReset } = usePanelStore(selectActions);
 
   const handleToggleRecording = useCallback(() => {
     if (recordingStatus === 'recording') {
@@ -55,10 +53,9 @@ export function PanelApp() {
 
       {/* Row 1 — Header */}
       <PanelHeader
-        errorCount={0}
         warningCount={warningCount}
-        isAnalysing={recordingStatus === 'recording'}
-        onRunAnalysis={handleToggleRecording}
+        recording={recordingStatus === 'recording'}
+        onToggleRecording={handleToggleRecording}
         onHardReset={handleHardReset}
         connectionStatus={connectionStatus}
         bufferHasWrapped={bufferHasWrapped}
@@ -80,20 +77,7 @@ export function PanelApp() {
       <main className="panel-main">
         <section className="pane" aria-label="Frame commands">
           <div className="pane__header">
-            {canvases.length > 1 ? (
-              <select
-                className="pane__select"
-                aria-label="Canvas"
-                value={canvasId ?? ''}
-                onChange={(e) => selectCanvas(Number(e.target.value))}
-              >
-                {canvases.map((c) => (
-                  <option key={c.canvasId} value={c.canvasId}>
-                    canvas {c.canvasId} · {c.width}×{c.height}
-                  </option>
-                ))}
-              </select>
-            ) : <span>Commands</span>}
+            <span>Commands</span>
             <span className="pane__meta">{commandCount}</span>
           </div>
           <CommandList />

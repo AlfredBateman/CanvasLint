@@ -4,7 +4,8 @@
  * Keeps the store's canvases, frame range and loaded frame in step with the
  * worker, one request at a time:
  *   snapshot / WORKER_COUNT → LIST_CANVASES, LIST_FRAMES(selected canvas)
- *   frame cursor (or the newest frame in live mode) → GET_FRAME
+ *   frame cursor (or the newest frame in live mode) → GET_FRAME, again on
+ *   every update while it is the canvas's newest frame
  * Answers that arrive after a newer request was started are dropped.
  */
 
@@ -35,6 +36,8 @@ export function useFrames(request: Request): void {
   }, [updates, canvasId, tabId, request, actions]);
 
   const frameId = frameCursor ?? lastId;
+  // Only a canvas's newest frame can still grow (an eager flush sends part of it early): refetch it on every update.
+  const refresh = frameId !== null && frameId === lastId ? updates : 0;
   useEffect(() => {
     if (canvasId === null || frameId === null) { actions.setFrame(null); return; }
     let stale = false;
@@ -42,5 +45,5 @@ export function useFrames(request: Request): void {
       .then((frame) => { if (!stale) actions.setFrame(frame); })
       .catch(() => { /* as above */ });
     return () => { stale = true; };
-  }, [canvasId, frameId, tabId, request, actions]);
+  }, [canvasId, frameId, refresh, tabId, request, actions]);
 }

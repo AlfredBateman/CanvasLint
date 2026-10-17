@@ -2,50 +2,32 @@
  * ReplayCanvas.tsx
  *
  * The secondary canvas element displayed in the DevTools panel. Replays the
- * loaded frame (up to the command cursor) whenever either changes, or the
- * container is resized (resizing clears the bitmap).
+ * loaded frame (up to the command cursor) whenever either changes.
  *
  * ── Sizing strategy ───────────────────────────────────────────────────────────
- * We track the container's ResizeObserver and keep the canvas element sized
- * to fill it. The `width`/`height` attributes (bitmap dimensions) are set to
- * the container's clientWidth × clientHeight in CSS pixels. This means the
- * replay shows at panel resolution, not the captured page's canvas resolution.
+ * The bitmap is the source canvas's bitmap size (from its CANVAS_META), so
+ * commands replay in the coordinates they were recorded in: no DPR or panel
+ * scale is applied to the context. CSS shrinks the element to fit the pane;
+ * resizing the panel never touches the bitmap, so there is nothing to redraw.
  */
 
-import { useRef, useEffect, useState } from 'react';
+import { useRef, useEffect } from 'react';
 import { usePanelStore, selectActions } from '../usePanelStore';
 import { replayCommands } from '../replayEngine';
 
 export function ReplayCanvas() {
-  const canvasRef    = useRef<HTMLCanvasElement>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [resizes, setResizes] = useState(0);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const loaded        = usePanelStore((s) => s.frame);
   const commandCursor = usePanelStore((s) => s.commandCursor);
   const frameCount    = usePanelStore((s) => s.frameCount);
+  // ponytail: size as of the canvas's first recorded command; a later resize of the source canvas isn't seen.
+  const meta          = usePanelStore((s) => s.canvases.find((c) => c.canvasId === s.canvasId));
+  const width         = meta?.width  ?? 300; // the HTML canvas default
+  const height        = meta?.height ?? 150;
   const { setWarnings } = usePanelStore(selectActions);
 
-  // ResizeObserver: keep canvas bitmap size in sync with container
-  useEffect(() => {
-    const container = containerRef.current;
-    const canvas    = canvasRef.current;
-    if (!container || !canvas) return;
-
-    const ro = new ResizeObserver(([entry]) => {
-      const { width, height } = entry.contentRect;
-      canvas.width  = Math.round(width  * devicePixelRatio);
-      canvas.height = Math.round(height * devicePixelRatio);
-      // Scale ctx so coordinate space matches CSS pixels
-      const ctx = canvas.getContext('2d');
-      if (ctx) ctx.scale(devicePixelRatio, devicePixelRatio);
-      setResizes((n) => n + 1);
-    });
-
-    ro.observe(container);
-    return () => ro.disconnect();
-  }, []);
-
+  // Runs after React applied width/height (which clears the bitmap when they change).
   useEffect(() => {
     const canvas = canvasRef.current;
     const ctx    = canvas?.getContext('2d');
@@ -57,6 +39,7 @@ export function ReplayCanvas() {
     }
     const { commands } = loaded.frame;
     const result = replayCommands(ctx, commands, commandCursor ?? commands.length - 1, loaded.assets);
+    // Replaces the previous replay's warnings, so the count always matches what is on screen.
     setWarnings(result.issues.map((issue) => ({
       kind:    issue.kind === 'unknown-command' ? 'unresolved-ref' : issue.kind,
       message: issue.message,
@@ -65,13 +48,15 @@ export function ReplayCanvas() {
     if (result.durationMs > 100) {
       console.warn(`[CanvasLint:Replay] Slow replay: ${result.durationMs.toFixed(1)}ms for ${result.executed} commands`);
     }
-  }, [loaded, commandCursor, resizes, setWarnings]);
+  }, [loaded, commandCursor, width, height, setWarnings]);
 
   return (
-    <div ref={containerRef} className="replay-canvas-container">
+    <div className="replay-canvas-container">
       <canvas
         ref={canvasRef}
         className="replay-canvas"
+        width={width}
+        height={height}
         aria-label="Canvas replay view"
         role="img"
       />
