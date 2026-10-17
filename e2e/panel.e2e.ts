@@ -137,3 +137,21 @@ test('S15: the newest frame is refetched when it grows after an eager flush', as
   await expect(count).toHaveText('4200');
   await expect(panel.locator('.timeline-bar__total')).toHaveText('/ 0001 frm');
 });
+
+test('a 10,000-command frame renders only the visible rows of the command list', async ({ context, baseUrl, openPanel, tabId }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  const panel = await openPanel(await tabId(page));
+  await page.evaluate(() => {
+    const ctx = document.querySelector('canvas')!.getContext('2d')!;
+    for (let i = 0; i < 10_000; i++) ctx.fillRect(i, 0, 1, 1);
+  });
+  await expect(panel.getByRole('region', { name: 'Frame commands' }).locator('.pane__meta')).toHaveText('10000');
+  const rows = panel.locator('.command-item');
+  await expect(rows.first()).toBeVisible();
+  expect(await rows.count()).toBeLessThan(100);
+
+  // Scrolled to the end, the last command is rendered (and still only a window of rows).
+  await panel.locator('.command-list').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await expect(panel.locator('.command-item__index').last()).toHaveText('9999');
+  expect(await rows.count()).toBeLessThan(100);
+});

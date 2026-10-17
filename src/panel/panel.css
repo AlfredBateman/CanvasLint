@@ -198,12 +198,14 @@ button { font: inherit; color: inherit; }
 /* ─── Command list ───────────────────────────────────────────────────────── */
 .command-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; }
 .command-list__empty { padding: 12px; color: var(--fg-3); }
+.command-list__window { flex-shrink: 0; }
 
 .command-item {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 3px 12px;
+  height: 22px; /* ROW_H in CommandList.tsx */
+  padding: 0 12px;
   background: transparent;
   border: none;
   border-bottom: 1px solid var(--line);
