@@ -5,7 +5,7 @@ Status of every item in `docs/AUDIT.md` and `docs/BLOAT.md`, checked against the
 ## AUDIT.md – Blockers
 
 - [x] B1 README describes a different product – 8860e33
-- [ ] B2 Render Block parser missing (worker sends `renderBlocks: []`; the `allRenderBlocks`/`pendingDeltaBlocks` stubs and the TODO were removed in 10e9379)
+- [x] B2 Render Block parser missing – feb0a48 (dropped, not built: the parser design, `render-blocks.ts`, Block List and State Inspector are deleted; per-canvas frames replace them)
 - [x] B3 Panel never learns of new commands after connect – 10e9379 (throttled ~250 ms `WORKER_COUNT` to the tab's panels; e2e test flipped from `test.fail` to passing)
 - [x] B4 `setLineDash` replay crash / no per-command try/catch – fb2c0c6
 - [x] B5 One global buffer for all tabs; any tab's `PAGE_NAVIGATED` wipes it – 10e9379 (buffers keyed by `sender.tab.id`, panels subscribe to one tab; e2e test flipped, also checks the other tab's panel count)
@@ -18,16 +18,16 @@ Status of every item in `docs/AUDIT.md` and `docs/BLOAT.md`, checked against the
 - [x] S3 Anything drawn before injection is not captured – 80d7bce (`"world": "MAIN"` + `document_start` manifest content script; e2e: synchronous draw during parsing captured, 0 before)
 - [ ] S4 `fill/stroke/clip(path)` with `Path2D` replays wrong geometry, no warning
 - [ ] S5 postMessage trust boundary (public sentinel, no schema validation, unrestricted `ref.data` fetch in panel)
-- [ ] S6 Ring buffer copies all slots on every push (`items.slice()` in `pushToBuffer`)
-- [ ] S7 Memory ceiling not guaranteed (`drawImage` stores full `src` per call, no byte cap)
+- [x] S6 Ring buffer copies all slots on every push (`items.slice()` in `pushToBuffer`) – feb0a48 (ring buffer deleted; `History.push` O(1) amortised; unit test: 0.56–0.66 µs/push at 1k frames vs 0.84–0.96 µs at 100k, fails above 3×; a per-push copy measured 321×)
+- [x] S7 Memory ceiling not guaranteed (`drawImage` stores full `src` per call, no byte cap) – feb0a48 (per tab: 10,000 frames and ~32 MiB estimated, whole oldest frames evicted; refs interned per refId; estimate within 3–8 % of measured V8 heap in Node. The cap is per tab, not global; the "<150 MB" claim is not made anywhere)
 - [x] S8 Unused `storage`/`scripting`/`activeTab` permissions – 6726cfe (`<all_urls>` host permission is still there by design)
 - [ ] S9 Google Fonts loaded by `panel/index.html` and `popup/index.html`
 - [ ] S10 Video sources and failed images re-fetched on every replay (`resolveRef` treats video as image; `onerror` deletes cache entry)
 - [x] S11 `npm run dev` broken on Windows – 33069a7 (`scripts/dev.mjs`; verified: all three outputs appear, rebuild keeps the others)
 - [x] S12 Dev-dependency vulnerabilities – 33069a7 (`npm audit`: 0 vulnerabilities, was 23; plain upgrade, no `--force`)
 - [x] S13 Stale scratch files in repo root – c502276
-- [ ] S14 Replay fidelity gaps (no `canvasId` filter, panel-sized replay canvas, DPR scale wiped by `resetTransform()`, resize doesn't re-replay)
-- [ ] S15 Replay warnings accumulate without bound (`addWarning` appends every replay); slice cache goes stale (`cursor >= commands.length` check only)
+- [ ] S14 Replay fidelity gaps (no `canvasId` filter, panel-sized replay canvas, DPR scale wiped by `resetTransform()`, resize doesn't re-replay). feb0a48: frames are per canvas with a canvas picker, and a resize re-runs the replay (no test for either). Still open: panel-sized canvas, DPR scale, and state from earlier frames isn't carried into a frame's replay
+- [ ] S15 Replay warnings accumulate without bound (`addWarning` appends every replay); slice cache goes stale (`cursor >= commands.length` check only). feb0a48: the slice cache is gone with `REQUEST_COMMAND_SLICE`, and warnings are replaced on each replay instead of appended. Not ticked: no test
 
 ## AUDIT.md – Optional
 
@@ -47,21 +47,23 @@ Status of every item in `docs/AUDIT.md` and `docs/BLOAT.md`, checked against the
 - [x] Remove unused `storage`/`scripting` permissions – 6726cfe (same as S8)
 - [x] Remove empty `src/assets/` and `src/devtools/` – 33811b3
 - [x] Add `REQUEST_COMMAND_SLICE` to `PanelToWorkerMessage` union and drop the two `as any` casts in `src/background/index.ts` – 10e9379
-- [ ] Replace 250 ms `portRef` polling in `useReplayEngine.ts` with an `onMessage` hook from `useWorkerPort`
+- [x] Replace 250 ms `portRef` polling in `useReplayEngine.ts` with an `onMessage` hook from `useWorkerPort` – feb0a48 (`useReplayEngine.ts` deleted; replies resolve through `request()` in `useWorkerPort`)
 - [x] Extract shared reconnect back-off – 33811b3 (`src/types/backoff.ts`)
 - [x] Delete duplicate demo fixture – 1eb9a10 (`demo/demo.html` kept)
 - [ ] Collapse dead `if/else` in `replayEngine.ts` `case 'stroke'`
 - [ ] Drop hard-coded `errorCount={0}` prop from `PanelHeader`
 - [ ] Replace static `PopupApp.tsx` React mount with plain HTML
-- [ ] Delete unused `selectBufferHasWrapped` and `selectInspectedTabId` in `usePanelStore.ts`
+- [x] Delete unused `selectBufferHasWrapped` and `selectInspectedTabId` in `usePanelStore.ts` – feb0a48 (store rewritten; only `selectActions` is left)
 - [x] Size audit: icon bloat (85% of repo) – 5e50630; scratch-file ignore rules – c502276
 - [x] Dependency audit: no unused dependency (`@types/chrome` flagged by depcheck is a false positive); nothing to do
-- Cross-references (tracked above): O1 → done, O4 → done, S12 → open, S13 → done, B2 dead helpers (`createInitialParserState`, `pathBlockLabel`, `immediatePaintLabel`, `PATH_OPENER_METHODS`/`PATH_TERMINATOR_METHODS`/`DIRECT_PAINT_METHODS`) → open with B2
+- Cross-references (tracked above): O1 → done, O4 → done, S12 → open, S13 → done, B2 dead helpers (`createInitialParserState`, `pathBlockLabel`, `immediatePaintLabel`, `PATH_OPENER_METHODS`/`PATH_TERMINATOR_METHODS`/`DIRECT_PAINT_METHODS`) → deleted in feb0a48
 
 ## Extra open items
 
-- [ ] Service-worker idle kill loses the command buffer (all state lives in worker globals; Chrome terminates the idle worker)
-- [x] No automated tests – 06acaf9 (vitest + Playwright e2e; no unit tests yet). 10e9379: 6 e2e tests, none pinned
+- [x] Service-worker idle kill loses the command buffer (all state lives in worker globals; Chrome terminates the idle worker) – feb0a48 (decided, not avoided: history stays in worker memory, open panels ping every 20 s, and a restarted worker reports the tab as interrupted via `chrome.storage.session`; record and downside in `docs/DECISIONS.md`. e2e: the worker is stopped with CDP `ServiceWorker.stopAllWorkers`, once before DevTools opens and once with the panel open. Under Playwright the worker never idles out (45 s probe), so the 30 s timer is documented, not measured)
+- [ ] After a worker restart a paused tab cannot be resumed: pause state and the relay port are lost, and the paused page sends no batch that would re-dial (found by reading the code, not tested)
+- [ ] The history cap is per tab: N drawing tabs can hold N × 32 MiB
+- [x] No automated tests – 06acaf9 (vitest + Playwright e2e; no unit tests yet). 10e9379: 6 e2e tests, none pinned. feb0a48: 9 unit tests (`src/background/history.test.ts`), 11 e2e
 - [x] Dev script broken on Windows – 33069a7 (same as S11)
 
 ## Log
@@ -72,6 +74,8 @@ Status of every item in `docs/AUDIT.md` and `docs/BLOAT.md`, checked against the
 - Toolchain upgrade (33069a7): `"type": "module"`, Vite 8.3, plugin-react 6, TypeScript 6.0.3, ESLint 10 flat config (`eslint.config.js`), typescript-eslint 8.71, vitest 4.1, @types/chrome 0.3. type-check, lint, build, `npm test` (same 1 pass + B3/B5 pinned) and `npm ci` verified. Vite CJS Node API warning gone.
 
 - Injection & coverage (80d7bce): S3, O2, O6. Every method/setter of `CanvasRenderingContext2D` + `OffscreenCanvasRenderingContext2D` wrapped (29 recorded methods, 3 by hand, 13 read-only, 27 setters in Chromium 156). `CANVAS_META` sent at a canvas's first recorded command, not at `getContext` (keeps the relay-port test valid; size read after DPR resize). type-check, lint, build, `npm test` 8/8, `--repeat-each=3` 24/24. Open: new methods/setters (`roundRect`, `set:filter`, …) replay as `unknown-command` (S14); `CANVAS_META` not consumed by the panel yet (S14); batching untouched (P9).
+
+- Frame history (feb0a48): B2 (dropped), S6, S7, the idle-kill item and two BLOAT items. Frame = one canvas between two rAF flushes; the inject script numbers its flushes so the 500-command eager flush stays in its frame (e2e: 600 + 1 commands in one task → frames of 600 and 1 on two canvases). The worker answers `LIST_CANVASES`/`LIST_FRAMES`/`GET_FRAME`; `LIST_FRAMES` returns an id range because ids are consecutive per canvas. Refs are interned here: no "P5" exists in the repo or this ledger, so this follows the S7 fix text. Storage decision: worker memory + 20 s panel ping + `storage.session` marker (also holds `CanvasMeta`, which inject sends once per canvas: without it the restarted worker listed no canvases, caught by the restart e2e). Manifest: Chrome 114, `storage` permission. Panel: frame timeline, command list (click = replay up to that step), canvas picker; State Inspector removed (it only showed parser snapshots). type-check, lint, build, `npm test` 9 unit + 11 e2e, `--repeat-each=3` 33/33. The O(1) test fails against a copying queue (321×). The new e2e tests use the new protocol, so they were not run against the previous `src/`.
 
 ## Toolchain follow-ups
 
