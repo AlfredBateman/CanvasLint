@@ -21,3 +21,6 @@ Run `npm run type-check`, `npm run lint`, `npm run build`, and `npm test` once i
 
 ## Ledger
 After each prompt, update `docs/LEDGER.md` (tick items, add the commit hash).
+
+## Tests
+`npm test` runs vitest (unit, none yet) then the Playwright e2e suite; `npm run test:e2e` runs only e2e. Playwright's bundled Chromium (`channel: 'chromium'`, new headless) loads `dist/` as an unpacked extension; the suite rebuilds `dist/` first via `e2e/global-setup.ts`, serves `demo/` and `e2e/pages/` over local HTTP, and needs a one-time `npx playwright install chromium`. `e2e/harness.ts` provides `workerState()` (reads the worker's capture state over its own `REQUEST_SNAPSHOT` port protocol) and `openPanel()` (real panel page with `chrome.devtools` stubbed). Known bugs are pinned with `test.fail` and the ledger ID in the title (B3, B5); when you fix one, Playwright will report the test as unexpectedly passing, so switch it to `test`.
