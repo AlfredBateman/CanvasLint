@@ -69,14 +69,6 @@ body {
   gap: 6px;
 }
 
-.popup-status {
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.popup-status--active   { color: var(--color-ok); }
-.popup-status--inactive { color: var(--color-error); }
-.popup-status--loading  { color: var(--color-text-muted); font-style: italic; }
 
 .popup-issues {
   font-size: 12px;

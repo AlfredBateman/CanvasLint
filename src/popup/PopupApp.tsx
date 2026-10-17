@@ -11,9 +11,6 @@ export function PopupApp() {
 
       <main className="popup-main">
         <div className="popup-active">
-          <p className="popup-status popup-status--active">
-            ✓ Ready for Analysis
-          </p>
           <p className="popup-issues">
             Open Chrome DevTools <br/>(F12 or Ctrl+Shift+I)<br/> and select the "CanvasLint" tab to debug canvas rendering.
           </p>
