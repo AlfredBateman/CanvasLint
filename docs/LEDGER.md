@@ -26,18 +26,18 @@ Status of every item in `docs/AUDIT.md` and `docs/BLOAT.md`, checked against the
 - [x] S11 `npm run dev` broken on Windows – 33069a7 (`scripts/dev.mjs`; verified: all three outputs appear, rebuild keeps the others)
 - [x] S12 Dev-dependency vulnerabilities – 33069a7 (`npm audit`: 0 vulnerabilities, was 23; plain upgrade, no `--force`)
 - [x] S13 Stale scratch files in repo root – c502276
-- [ ] S14 Replay fidelity gaps (no `canvasId` filter, panel-sized replay canvas, DPR scale wiped by `resetTransform()`, resize doesn't re-replay). feb0a48: frames are per canvas with a canvas picker, and a resize re-runs the replay (no test for either). Still open: panel-sized canvas, DPR scale, and state from earlier frames isn't carried into a frame's replay
-- [ ] S15 Replay warnings accumulate without bound (`addWarning` appends every replay); slice cache goes stale (`cursor >= commands.length` check only). feb0a48: the slice cache is gone with `REQUEST_COMMAND_SLICE`, and warnings are replaced on each replay instead of appended. Not ticked: no test
+- [x] S14 Replay fidelity gaps – d6240dc (canvasId filter and resize re-run since feb0a48; now the replay bitmap is the source canvas's bitmap size from `CANVAS_META`, CSS-fitted, and no DPR scale is applied, so `resetTransform()` has nothing to wipe. e2e: two canvases + header picker switch replay size and pixels; pixels and bitmap unchanged across three viewport/DPR overrides. Both fail against the previous `src/`. Carried-over state and unknown new methods moved to Extra open items)
+- [x] S15 Replay warnings / stale cache – d6240dc (warnings replaced per replay since feb0a48, now tested: count follows Home/End scrubbing ×3 and the command stepper. Stale data: no panel cache is left; the one stale case was live mode's newest frame growing after an eager flush, now refetched on every update. e2e shows 600 commands, 500 against the previous `src/`)
 
 ## AUDIT.md – Optional
 
 - [x] O1 Mislabeled 421 KB JPEG icons replaced with real PNGs – 5e50630 (C2PA metadata gone with the files; sizes now 257–1077 bytes)
 - [x] O2 Extension fingerprinting – 80d7bce (`web_accessible_resources` removed; strict-CSP e2e passes before and after, so it is a regression guard only)
-- [ ] O3 Template leftovers (`PanelHeader` `isAnalysing`/`onRunAnalysis`/`errorCount`, popup "Ready for Analysis")
+- [x] O3 Template leftovers – bcd4660 (popup text), d6240dc (`errorCount` and the `err` stat removed; `isAnalysing`/`onRunAnalysis` renamed `recording`/`onToggleRecording`, the Rec/Pause button stays: it is S1's control)
 - [x] O4 Dead protocol code – 10e9379 (also removed `WORKER_BLOCKS_DELTA`, `REQUEST_SNAPSHOT`, `isPanelToWorkerMessage`, `PortMessage`)
 - [x] O5 `"engines"` – 33069a7 (`^20.19.0 || >=22.12.0`, not `>=18`: Vite 8 and ESLint 10 require it; README updated; `npm ci` verified)
 - [x] O6 Interception coverage – 8860e33 (documented), 80d7bce (enumerates both 2D prototypes, read-only denylist, `getContext('2d')` attributes, `CANVAS_META`; list in `docs/DECISIONS.md`)
-- [ ] O7 Timeline slider may stutter/drop drag mid-scrub (unverified in the audit, still unverified)
+- [x] O7 Timeline slider stutter – d6240dc (cause: the controlled range input snapped back to the store value between input events while the 50 ms debounce was pending. Now the dragged value shows at once and commits once per animation frame; the slider is only disabled with no frames. e2e: 3 input events in one task leave the thumb at the last value (`"2"` against the previous `src/`). A real mouse drag was not measured)
 - [x] O8 Orphaned content scripts retry `connect` forever – 10e9379 (no retry loop; orphaned script removes its listener; e2e via CDP after `chrome.runtime.reload()`. Relay port now opens on the first batch, verified by a worker `onConnect` spy)
 - [x] O9 Source maps ship in `dist/` – 33069a7 (maps only with `--mode development`; release `dist/` has 0 `.map` files)
 
@@ -51,7 +51,7 @@ Status of every item in `docs/AUDIT.md` and `docs/BLOAT.md`, checked against the
 - [x] Extract shared reconnect back-off – 33811b3 (`src/types/backoff.ts`)
 - [x] Delete duplicate demo fixture – 1eb9a10 (`demo/demo.html` kept)
 - [ ] Collapse dead `if/else` in `replayEngine.ts` `case 'stroke'`
-- [ ] Drop hard-coded `errorCount={0}` prop from `PanelHeader`
+- [x] Drop hard-coded `errorCount={0}` prop from `PanelHeader` – d6240dc
 - [ ] Replace static `PopupApp.tsx` React mount with plain HTML
 - [x] Delete unused `selectBufferHasWrapped` and `selectInspectedTabId` in `usePanelStore.ts` – feb0a48 (store rewritten; only `selectActions` is left)
 - [x] Size audit: icon bloat (85% of repo) – 5e50630; scratch-file ignore rules – c502276
@@ -63,6 +63,9 @@ Status of every item in `docs/AUDIT.md` and `docs/BLOAT.md`, checked against the
 - [x] Service-worker idle kill loses the command buffer (all state lives in worker globals; Chrome terminates the idle worker) – feb0a48 (decided, not avoided: history stays in worker memory, open panels ping every 20 s, and a restarted worker reports the tab as interrupted via `chrome.storage.session`; record and downside in `docs/DECISIONS.md`. e2e: the worker is stopped with CDP `ServiceWorker.stopAllWorkers`, once before DevTools opens and once with the panel open. Under Playwright the worker never idles out (45 s probe), so the 30 s timer is documented, not measured)
 - [ ] After a worker restart a paused tab cannot be resumed: pause state and the relay port are lost, and the paused page sends no batch that would re-dial (found by reading the code, not tested)
 - [ ] The history cap is per tab: N drawing tabs can hold N × 32 MiB
+- [ ] A frame replays from a cleared, default context: state and pixels from earlier frames are not carried over (was under S14)
+- [ ] New methods/setters (`roundRect`, `set:filter`, …) replay as `unknown-command` (was under S14)
+- [ ] Replay size is the source canvas's size at its first recorded command; a later resize of the source canvas is not seen (`ponytail:` in `ReplayCanvas.tsx`)
 - [x] No automated tests – 06acaf9 (vitest + Playwright e2e; no unit tests yet). 10e9379: 6 e2e tests, none pinned. feb0a48: 9 unit tests (`src/background/history.test.ts`), 11 e2e
 - [x] Dev script broken on Windows – 33069a7 (same as S11)
 
@@ -76,6 +79,8 @@ Status of every item in `docs/AUDIT.md` and `docs/BLOAT.md`, checked against the
 - Injection & coverage (80d7bce): S3, O2, O6. Every method/setter of `CanvasRenderingContext2D` + `OffscreenCanvasRenderingContext2D` wrapped (29 recorded methods, 3 by hand, 13 read-only, 27 setters in Chromium 156). `CANVAS_META` sent at a canvas's first recorded command, not at `getContext` (keeps the relay-port test valid; size read after DPR resize). type-check, lint, build, `npm test` 8/8, `--repeat-each=3` 24/24. Open: new methods/setters (`roundRect`, `set:filter`, …) replay as `unknown-command` (S14); `CANVAS_META` not consumed by the panel yet (S14); batching untouched (P9).
 
 - Frame history (feb0a48): B2 (dropped), S6, S7, the idle-kill item and two BLOAT items. Frame = one canvas between two rAF flushes; the inject script numbers its flushes so the 500-command eager flush stays in its frame (e2e: 600 + 1 commands in one task → frames of 600 and 1 on two canvases). The worker answers `LIST_CANVASES`/`LIST_FRAMES`/`GET_FRAME`; `LIST_FRAMES` returns an id range because ids are consecutive per canvas. Refs are interned here: no "P5" exists in the repo or this ledger, so this follows the S7 fix text. Storage decision: worker memory + 20 s panel ping + `storage.session` marker (also holds `CanvasMeta`, which inject sends once per canvas: without it the restarted worker listed no canvases, caught by the restart e2e). Manifest: Chrome 114, `storage` permission. Panel: frame timeline, command list (click = replay up to that step), canvas picker; State Inspector removed (it only showed parser snapshots). type-check, lint, build, `npm test` 9 unit + 11 e2e, `--repeat-each=3` 33/33. The O(1) test fails against a copying queue (321×). The new e2e tests use the new protocol, so they were not run against the previous `src/`.
+
+- Panel frame model (bcd4660, d6240dc): S14, S15, O3, O7, BLOAT `errorCount`. Already done in feb0a48, so nothing to change: `useReplayEngine` polling, unused store selectors, Block List (the Command List exists), per-canvas replay. Not built: a (canvasId, frameId) frame cache; the panel holds one frame and refetches, and the only stale case was the growing newest frame. Header picker shows id, bitmap size, `2d`/`offscreen 2d` (only 2D is intercepted). Command slider added under the frame slider; picking a command in live mode pins its frame. The replay canvas shrinks to fit and is never enlarged. type-check, lint, build, `npm test` 9 unit + 16 e2e, new tests `--repeat-each=3` 15/15; all 5 new tests fail against the previous `src/`.
 
 ## Toolchain follow-ups
 
