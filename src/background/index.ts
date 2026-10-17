@@ -23,6 +23,7 @@ import {
   CONTENT_RELAY_PORT_NAME,
   type ContentToWorkerMessage,
   type ContentControlMessage,
+  type CanvasMeta,
   type PanelToWorkerMessage,
   type WorkerToPanelMessage,
 } from '../types/messages';
@@ -39,6 +40,7 @@ import type { RecordingStatus } from '../types/app-state';
 
 const buffers    = new Map<number, CircularBuffer<CanvasCommand>>();
 const pausedTabs = new Set<number>();
+const canvases   = new Map<number, CanvasMeta[]>();
 /** tabId → content-relay Port */
 const relayPorts = new Map<number, chrome.runtime.Port>();
 /** DevTools panel Port → the tabId it inspects */
@@ -55,6 +57,7 @@ function snapshotOf(tabId: number): WorkerToPanelMessage {
       commandCount:     buffer?.length ?? 0,
       bufferHasWrapped: buffer?.hasWrapped ?? false,
       recordingStatus:  statusOf(tabId),
+      canvases:         canvases.get(tabId) ?? [],
     },
   };
 }
@@ -111,8 +114,15 @@ chrome.runtime.onConnect.addListener((port) => {
       if (message.type === 'PAGE_NAVIGATED') {
         // Old page's commands are meaningless on the new page — this tab only.
         buffers.delete(tabId);
+        canvases.delete(tabId);
         dirtyTabs.delete(tabId);
         postToPanels(tabId, snapshotOf(tabId));
+        return;
+      }
+
+      if (message.type === 'RELAY_CANVAS_META') {
+        // Sent once per canvas; kept while paused and across HARD_RESET (the canvas still exists).
+        canvases.set(tabId, [...(canvases.get(tabId) ?? []), message.payload]);
         return;
       }
 

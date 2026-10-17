@@ -85,9 +85,13 @@ replay canvas: reset context → execute commands 0..N via a switch;
 unresolvable refs (e.g. an unloaded image) are skipped with a warning
 ```
 
-`inject/index.ts` wraps every `CanvasRenderingContext2D` method it knows about
-(a fixed list — `roundRect`, `filter`, and a few newer methods aren't covered
-yet) so it can call through to the real implementation and record the call.
+`inject/index.ts` is a `"world": "MAIN"` content script at `document_start`, so
+it is in place before any page script runs, and it doesn't depend on the page's
+CSP. It wraps every method and setter it finds on `CanvasRenderingContext2D` and
+`OffscreenCanvasRenderingContext2D` (list in
+[docs/DECISIONS.md](docs/DECISIONS.md)), calls through to the real
+implementation, and records the call. Each canvas's size, DPR, and context
+attributes are sent once as `CANVAS_META`.
 Objects passed as arguments (images, gradients, `Path2D`) can't cross the
 `postMessage`/port boundary, so they're replaced with an opaque reference
 token (`SerializedRef`) carrying enough information (like an image's `src`)

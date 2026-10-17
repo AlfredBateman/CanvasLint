@@ -20,6 +20,9 @@ export interface WorkerState {
   commandCount: number;
   bufferHasWrapped: boolean;
   recordingStatus: string;
+  canvases: Record<string, unknown>[];
+  /** The whole buffer, oldest first (one REQUEST_COMMAND_SLICE). */
+  commands: { method: string; canvasId: number; readOnly?: true }[];
 }
 
 interface Fixtures {
@@ -27,7 +30,7 @@ interface Fixtures {
   extensionId: string;
   /** Resolves a page's chrome tab id (matched by its current URL, which must be unique). */
   tabId: (page: Page) => Promise<number>;
-  /** Reads the worker's capture state for a page's tab, subscribing like a panel (DEVTOOLS_INIT). */
+  /** Reads the worker's capture state and commands for a page's tab, subscribing like a panel (DEVTOOLS_INIT). */
   workerState: (page: Page) => Promise<WorkerState>;
   /** Loads the real panel page with chrome.devtools stubbed to inspect `inspectedTabId`. */
   openPanel: (inspectedTabId: number) => Promise<Page>;
@@ -108,10 +111,15 @@ export const test = base.extend<Fixtures & InternalFixtures>({
         (tab) =>
           new Promise<WorkerState>((resolve) => {
             const port = chrome.runtime.connect({ name: 'devtools' });
+            let snapshot: Omit<WorkerState, 'commands'>;
             port.onMessage.addListener((m) => {
-              if (m.type !== 'WORKER_SNAPSHOT') return;
-              port.disconnect();
-              resolve(m.payload);
+              if (m.type === 'WORKER_SNAPSHOT') {
+                snapshot = m.payload;
+                port.postMessage({ type: 'REQUEST_COMMAND_SLICE', payload: { startLogical: 0, endLogical: snapshot.commandCount - 1 } });
+              } else if (m.type === 'COMMAND_SLICE') {
+                port.disconnect();
+                resolve({ ...snapshot, commands: m.payload.commands });
+              }
             });
             port.postMessage({ type: 'DEVTOOLS_INIT', payload: { tabId: tab } });
           }),

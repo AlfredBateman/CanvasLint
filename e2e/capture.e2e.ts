@@ -117,3 +117,46 @@ test('O8: an orphaned content script unhooks itself after an extension reload', 
   await draw(page, 1); // first batch after the reload finds the extension context gone
   await expect.poll(messageListeners).toBe(0);
 });
+
+test('S3/O6: a synchronous draw at page load is captured, with canvas metadata', async ({ context, baseUrl, workerState }) => {
+  const page = await context.newPage();
+  await page.goto(`${baseUrl}/sync.html`);
+  expect(await page.evaluate(() => (window as any).__readOnlyOk)).toBe(true);
+  expect(await page.evaluate(() => (window as any).__bitmaprendererOk)).toBe(true);
+
+  await expect.poll(async () => (await workerState(page)).commandCount).toBe(7);
+  const { commands, canvases } = await workerState(page);
+  expect(commands.map((c) => [c.method, c.canvasId, c.readOnly ?? false])).toEqual([
+    ['fillRect', 0, false],
+    ['roundRect', 0, false],
+    ['set:filter', 0, false],
+    ['set:letterSpacing', 0, false],
+    ['measureText', 0, true],
+    ['getImageData', 0, true],
+    ['fillRect', 1, false],
+  ]);
+  expect(canvases).toEqual([
+    {
+      canvasId: 0, kind: 'HTMLCanvasElement', width: 200, height: 100, clientWidth: 100, clientHeight: 50,
+      devicePixelRatio: 1,
+      contextAttributes: { alpha: true, willReadFrequently: true, desynchronized: false, colorSpace: 'srgb' },
+    },
+    {
+      canvasId: 1, kind: 'OffscreenCanvas', width: 30, height: 20, clientWidth: null, clientHeight: null,
+      devicePixelRatio: 1,
+      contextAttributes: { alpha: true, willReadFrequently: false, desynchronized: false, colorSpace: 'srgb' },
+    },
+  ]);
+});
+
+test("S3/O2: capture works on a page with a strict CSP (script-src 'none', Trusted Types)", async ({ context, baseUrl, workerState }) => {
+  await context.route('**/test.html?csp', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': "script-src 'none'; require-trusted-types-for 'script'" } });
+  });
+  const page = await openCanvasPage(context, `${baseUrl}/test.html?csp`);
+  // The policy is live: the page's own world refuses a plain-string script URL.
+  expect(await page.evaluate(() => { try { document.createElement('script').src = 'x.js'; return true; } catch { return false; } })).toBe(false);
+  await draw(page, N);
+  await expect.poll(async () => (await workerState(page)).commandCount).toBe(N);
+});

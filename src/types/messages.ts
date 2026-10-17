@@ -48,14 +48,35 @@ export interface PageCommandBatchMessage {
   readonly payload: CanvasCommand[];
 }
 
-/** Type guard for incoming batched postMessage events. */
-export function isPageCommandBatchMessage(data: unknown): data is PageCommandBatchMessage {
-  return (
-    typeof data === 'object' &&
-    data !== null &&
-    (data as Record<string, unknown>)[PAGE_MESSAGE_SENTINEL] === true &&
-    (data as Record<string, unknown>)['type'] === 'CANVAS_COMMAND_BATCH'
-  );
+/** Sent once per canvas, before its first recorded command. */
+export interface CanvasMeta {
+  readonly canvasId: number;
+  readonly kind: 'HTMLCanvasElement' | 'OffscreenCanvas';
+  /** Bitmap size. */
+  readonly width: number;
+  readonly height: number;
+  /** CSS size; null for an OffscreenCanvas or a canvas not in the document. */
+  readonly clientWidth: number | null;
+  readonly clientHeight: number | null;
+  readonly devicePixelRatio: number;
+  /** Effective attributes from getContext('2d'); null if the context predates the wrapper. */
+  readonly contextAttributes: Pick<
+    CanvasRenderingContext2DSettings,
+    'alpha' | 'willReadFrequently' | 'desynchronized' | 'colorSpace'
+  > | null;
+}
+
+export interface PageCanvasMetaMessage {
+  readonly [PAGE_MESSAGE_SENTINEL]: true;
+  readonly type: 'CANVAS_META';
+  readonly payload: CanvasMeta;
+}
+
+/** Type guard for incoming postMessage events (batches and canvas metadata). */
+export function isPageMessage(data: unknown): data is PageCommandBatchMessage | PageCanvasMetaMessage {
+  if (typeof data !== 'object' || data === null) return false;
+  const d = data as Record<string, unknown>;
+  return d[PAGE_MESSAGE_SENTINEL] === true && (d.type === 'CANVAS_COMMAND_BATCH' || d.type === 'CANVAS_META');
 }
 
 // ─── Channel B: Content script → Background worker ────────────────────────
@@ -77,8 +98,14 @@ export interface PageNavigatedMessage {
   readonly payload: { tabId: number; newUrl: string };
 }
 
+export interface RelayCanvasMetaMessage {
+  readonly type: 'RELAY_CANVAS_META';
+  readonly payload: CanvasMeta;
+}
+
 export type ContentToWorkerMessage =
   | RelayCommandBatchMessage
+  | RelayCanvasMetaMessage
   | PageNavigatedMessage;
 
 /** Worker → content script, forwarded to the MAIN-world inject script. */
@@ -140,6 +167,8 @@ export interface WorkerSnapshotMessage {
     commandCount:     number;
     bufferHasWrapped: boolean;
     recordingStatus:  RecordingStatus;
+    /** Every canvas the tab's page has recorded on (kept across HARD_RESET, cleared on navigation). */
+    canvases:         CanvasMeta[];
   };
 }
 

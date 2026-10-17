@@ -19,7 +19,11 @@
  *   Engineering Trade-offs section of the PRD — we accept replay inaccuracy for
  *   these types in exchange for a JSON-serialisable command stream.
  *
- * Coverage:
+ * Capture covers every method and setter on both 2D context prototypes
+ * (docs/DECISIONS.md). The variants below are the ones replay knows; any
+ * other method arrives as { method, args } and replay reports it as unknown.
+ *
+ * Typed variants:
  *   Path construction  → beginPath, closePath, moveTo, lineTo,
  *                        bezierCurveTo, quadraticCurveTo, arc, arcTo,
  *                        ellipse, rect
@@ -82,10 +86,12 @@ interface CommandBase {
   /** Monotonically increasing ordinal within the current recording session. */
   readonly index: CommandIndex;
   /**
-   * Index of the <canvas> element on the page, to disambiguate multi-canvas
-   * documents. Derived from document.querySelectorAll('canvas').
+   * Stable per-page id of the canvas (HTMLCanvasElement or OffscreenCanvas),
+   * assigned on its first recorded command; its CANVAS_META carries the same id.
    */
   readonly canvasId: number;
+  /** Set on read-only calls (measureText, getImageData, …): recorded for lint, skipped by replay. */
+  readonly readOnly?: true;
 }
 
 // ─── Path construction ─────────────────────────────────────────────────────

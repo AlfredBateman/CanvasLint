@@ -187,6 +187,7 @@ function executeCommand(
   issues:  ReplayIssue[],
 ): boolean {
   const idx = cmd.index;
+  if (cmd.readOnly) return true; // nothing to replay
 
   switch (cmd.method) {
     // ── Path construction ────────────────────────────────────────────────

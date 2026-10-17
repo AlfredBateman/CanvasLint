@@ -2,12 +2,15 @@
  * CanvasLint Content Script — ISOLATED world
  *
  * Role (PRD §6): Pure passthrough relay between the MAIN-world inject script
- * and the background service worker.
+ * and the background service worker. Both are manifest content scripts at
+ * document_start (this one first), so the listener exists before any page
+ * script can draw.
  *
  * ── Batching contract ────────────────────────────────────────────────────────
  * The inject script sends one CANVAS_COMMAND_BATCH per animation frame (≤60/s).
  * This script forwards each batch to the background over a long-lived Port
  * ('content-relay') using port.postMessage — a cheap zero-handshake write.
+ * CANVAS_META (once per canvas, just before its first batch) goes the same way.
  *
  * Why Port and not chrome.runtime.sendMessage?
  *   sendMessage opens a new IPC channel, waits for a response handshake, then
@@ -33,7 +36,7 @@
 
 import {
   CONTENT_RELAY_PORT_NAME,
-  isPageCommandBatchMessage,
+  isPageMessage,
   type ContentControlMessage,
   type ContentToWorkerMessage,
 } from '../types/messages';
@@ -75,11 +78,12 @@ function onPageMessage(event: MessageEvent): void {
   if (event.source !== window) return;
 
   const data = event.data as unknown;
-  if (!isPageCommandBatchMessage(data)) return;
+  if (!isPageMessage(data)) return;
 
-  if (data.payload.length === 0) return; // nothing to relay
-
-  if (!send({ type: 'RELAY_COMMAND_BATCH', payload: data.payload })) {
+  const msg: ContentToWorkerMessage = data.type === 'CANVAS_META'
+    ? { type: 'RELAY_CANVAS_META', payload: data.payload }
+    : { type: 'RELAY_COMMAND_BATCH', payload: data.payload };
+  if (!send(msg)) {
     window.removeEventListener('message', onPageMessage);
   }
 }
@@ -100,50 +104,3 @@ window.addEventListener('beforeunload', () => {
     } satisfies ContentToWorkerMessage);
   } catch { /* port may already be gone */ }
 });
-
-// ─── Proxy Injection ─────────────────────────────────────────────────────────
-
-let hasInjected = false;
-
-function injectProxyScript() {
-  if (hasInjected) return;
-  hasInjected = true;
-
-  const script = document.createElement('script');
-  script.src = chrome.runtime.getURL('inject/index.js');
-  script.onload = () => script.remove();
-  (document.head || document.documentElement).appendChild(script);
-  console.debug('[CanvasLint:Content] Detected canvas element. Proxy injected.');
-}
-
-function checkForCanvas() {
-  if (document.querySelector('canvas')) {
-    injectProxyScript();
-    return;
-  }
-
-  const observer = new MutationObserver((mutations) => {
-    for (const m of mutations) {
-      if (m.addedNodes) {
-        for (const n of Array.from(m.addedNodes)) {
-          if (n.nodeName === 'CANVAS') {
-            injectProxyScript();
-            observer.disconnect();
-            return;
-          }
-          if (n instanceof HTMLElement && n.querySelector('canvas')) {
-            injectProxyScript();
-            observer.disconnect();
-            return;
-          }
-        }
-      }
-    }
-  });
-
-  observer.observe(document.documentElement, { childList: true, subtree: true });
-}
-
-// ─── Bootstrap ───────────────────────────────────────────────────────────────
-
-checkForCanvas();
