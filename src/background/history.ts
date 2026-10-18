@@ -53,7 +53,7 @@ export class Queue<T> {
 }
 
 /** A chunk and the method names its headers index (each batch sends its own list). */
-type StoredChunk = Chunk & { readonly methods: readonly string[] };
+type StoredChunk = Chunk & { methods: readonly string[] };
 
 interface StoredFrame extends Omit<Frame, 'commands'> {
   readonly chunks: StoredChunk[];
@@ -112,7 +112,12 @@ export class History {
   push(batch: CheckedBatch): void {
     const m = batch.methods;
     if (m.length !== this.methods.length || m.some((name, i) => name !== this.methods[i])) this.methods = m;
-    for (const [canvasId, chunk] of batch.chunks) this.pushChunk(batch.frame, batch.time, canvasId, { ...chunk, methods: this.methods });
+    for (const [canvasId, chunk] of batch.chunks) {
+      // Set on the chunk object checkBatch made, not a copy: one object per chunk matters to GC at 100k frames (push-cost test).
+      const stored = chunk as StoredChunk;
+      stored.methods = this.methods;
+      this.pushChunk(batch.frame, batch.time, canvasId, stored);
+    }
   }
 
   private pushChunk(seq: number, timestamp: number, canvasId: number, chunk: StoredChunk): void {
