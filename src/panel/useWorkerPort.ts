@@ -16,16 +16,17 @@
  *
  * ── Reconnect strategy ───────────────────────────────────────────────────────
  * When the port disconnects the hook schedules a reconnect attempt at
- * increasing intervals (250 ms → 500 → 1000 → … capped at 8 s). On reconnect it
+ * increasing intervals (250 ms → 500 → 1000 → … capped at 8 s; scheduleReconnect). On reconnect it
  * sends DEVTOOLS_INIT again so the background resends a full WORKER_SNAPSHOT.
  */
 
 import { useEffect, useRef, useCallback } from 'react';
 import { usePanelStore } from './usePanelStore';
-import { createBackoff, type Backoff } from '../types/backoff';
 import type { PanelToWorkerMessage, Requests, WorkerToPanelMessage } from '../types/messages';
 
 const PING_INTERVAL_MS = 20_000;
+const INITIAL_RECONNECT_DELAY_MS = 250;
+const MAX_RECONNECT_DELAY_MS = 8_000;
 
 export type Request = <K extends keyof Requests>(type: K, payload: Requests[K]['req']) => Promise<Requests[K]['res']>;
 
@@ -36,12 +37,21 @@ export function useWorkerPort(): {
   request: Request;
 } {
   const portRef            = useRef<chrome.runtime.Port | null>(null);
-  const backoffRef         = useRef<Backoff | null>(null);
   const isMountedRef       = useRef(true);
   const pendingRef         = useRef(new Map<number, Pending>());
   const nextIdRef          = useRef(0);
-  if (backoffRef.current === null) backoffRef.current = createBackoff();
-  const backoff = backoffRef.current;
+  const retryRef           = useRef<{ delay: number; timer: ReturnType<typeof setTimeout> | null }>({ delay: INITIAL_RECONNECT_DELAY_MS, timer: null });
+
+  /** Dials after the current delay, then doubles it (capped); no-op while one is pending. */
+  const scheduleReconnect = useCallback((dial: () => void) => {
+    const retry = retryRef.current;
+    if (retry.timer !== null) return;
+    retry.timer = setTimeout(() => {
+      retry.timer = null;
+      retry.delay = Math.min(retry.delay * 2, MAX_RECONNECT_DELAY_MS);
+      dial();
+    }, retry.delay);
+  }, []);
 
   const actions = usePanelStore((s) => s.actions);
 
@@ -89,7 +99,7 @@ export function useWorkerPort(): {
     try {
       const port = chrome.runtime.connect({ name: 'devtools' });
       portRef.current = port;
-      backoff.reset(); // reset back-off on success
+      retryRef.current.delay = INITIAL_RECONNECT_DELAY_MS; // reset back-off on success
 
       port.onMessage.addListener(handleWorkerMessage);
 
@@ -100,7 +110,7 @@ export function useWorkerPort(): {
         actions.setDisconnected();
 
         if (isMountedRef.current) {
-          backoff.scheduleReconnect(openPort);
+          scheduleReconnect(openPort);
         }
       });
 
@@ -113,10 +123,10 @@ export function useWorkerPort(): {
       console.debug('[CanvasLint:Panel] Port opened, DEVTOOLS_INIT sent.');
     } catch (err) {
       actions.setConnError(`Failed to open port: ${(err as Error).message}`);
-      backoff.scheduleReconnect(openPort);
+      scheduleReconnect(openPort);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [handleWorkerMessage, actions]);
+  }, [handleWorkerMessage, actions, scheduleReconnect]);
 
   // ── Stable send helpers ───────────────────────────────────────────────────
 
@@ -137,9 +147,9 @@ export function useWorkerPort(): {
       portRef.current = null;
       rejectPending();
       actions.setDisconnected();
-      backoff.scheduleReconnect(openPort);
+      scheduleReconnect(openPort);
     }
-  }, [actions, openPort, backoff, rejectPending]);
+  }, [actions, openPort, scheduleReconnect, rejectPending]);
 
   const request = useCallback(<K extends keyof Requests>(type: K, payload: Requests[K]['req']) =>
     new Promise<Requests[K]['res']>((resolve, reject) => {
@@ -150,6 +160,7 @@ export function useWorkerPort(): {
     }), [sendToWorker]) as Request;
 
   useEffect(() => {
+    const retry = retryRef.current;
     isMountedRef.current = true;
     openPort();
     const ping = setInterval(() => {
@@ -159,12 +170,13 @@ export function useWorkerPort(): {
     return () => {
       isMountedRef.current = false;
       clearInterval(ping);
-      backoff.cancel();
+      clearTimeout(retry.timer ?? undefined);
+      retry.timer = null;
       rejectPending();
       portRef.current?.disconnect();
       portRef.current = null;
     };
-  }, [openPort, backoff, rejectPending]);
+  }, [openPort, rejectPending]);
 
   return { sendToWorker, request };
 }

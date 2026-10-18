@@ -160,7 +160,7 @@ is in [docs/DECISIONS.md](docs/DECISIONS.md) "Interception coverage".
   The worker decodes a frame only when the panel asks for it.
 - **Long-lived ports instead of one-shot `sendMessage`.** The relay and the
   DevTools connection are high-frequency and bidirectional. Only the panel
-  reconnects with an exponential back-off (`src/types/backoff.ts`). The
+  reconnects with an exponential back-off (`src/panel/useWorkerPort.ts`). The
   content script has no reconnect loop, so a page that stopped drawing does
   not keep waking the worker: it re-dials on its next batch, or when the
   worker asks it to because a panel opened on its tab.
