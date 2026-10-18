@@ -18,6 +18,7 @@ import { TimelineSlider } from './components/TimelineSlider';
 import { CommandList }    from './components/CommandList';
 import { FindingsList }   from './components/FindingsList';
 import { ReplayCanvas }   from './components/ReplayCanvas';
+import { StateInspector } from './components/StateInspector';
 
 /** Runs useFrames and useFindings in their own component: they subscribe to every count update, which must not re-render the panel. */
 function FrameSync({ request }: { request: Request }) {
@@ -38,7 +39,7 @@ export function PanelApp() {
   const interrupted       = usePanelStore((s) => s.interrupted);
   const commandCount      = usePanelStore((s) => s.frame?.frame.commands.length ?? 0);
   const findingCount      = usePanelStore((s) => s.findings.length);
-  const [tab, setTab]     = useState<'commands' | 'findings'>('commands');
+  const [tab, setTab]     = useState<'commands' | 'findings' | 'state'>('commands');
   const { hardReset } = usePanelStore(selectActions);
 
   const handleToggleRecording = useCallback(() => {
@@ -93,10 +94,14 @@ export function PanelApp() {
             <button role="tab" aria-selected={tab === 'findings'} className="pane__tab" onClick={() => setTab('findings')}>
               Findings <span className="pane__count">{findingCount}</span>
             </button>
+            <button role="tab" aria-selected={tab === 'state'} className="pane__tab" onClick={() => setTab('state')}>
+              State
+            </button>
           </div>
-          {/* Both stay mounted: switching tabs keeps the command list's scroll position. */}
+          {/* Commands and findings stay mounted: switching tabs keeps the command list's scroll position. The inspector re-renders on every replay, so it mounts only while shown. */}
           <div className="pane__body" role="tabpanel" hidden={tab !== 'commands'}><CommandList /></div>
           <div className="pane__body" role="tabpanel" hidden={tab !== 'findings'}><FindingsList /></div>
+          <div className="pane__body" role="tabpanel" hidden={tab !== 'state'}>{tab === 'state' && <StateInspector />}</div>
         </section>
 
         <section className="pane" aria-label="Replay canvas">

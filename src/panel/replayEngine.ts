@@ -43,6 +43,7 @@
  */
 
 import { READ_ONLY_METHODS, type CanvasCommand, type SerializedRef } from '../types/canvas-commands';
+import { readState, type StateSnapshot } from './contextState';
 
 /** refId → data (image src) for the refs of the frame being replayed. */
 type Assets = Record<string, string>;
@@ -179,6 +180,8 @@ function resetContext(ctx: CanvasRenderingContext2D): void {
   ctx.textBaseline             = 'alphabetic';
   ctx.imageSmoothingEnabled    = true;
   ctx.imageSmoothingQuality    = 'low';
+  ctx.direction                = 'inherit';
+  ctx.filter                   = 'none'; // undefined in a Chrome without it: harmless
 }
 
 // ─── Command executor (the switch) ────────────────────────────────────────────
@@ -318,6 +321,8 @@ function executeCommand(
     case 'set:globalCompositeOperation': ctx.globalCompositeOperation = cmd.value; break;
     case 'set:imageSmoothingEnabled':    ctx.imageSmoothingEnabled    = cmd.value; break;
     case 'set:imageSmoothingQuality':    ctx.imageSmoothingQuality    = cmd.value; break;
+    case 'set:direction':                ctx.direction                = cmd.value; break;
+    case 'set:filter':                   ctx.filter                   = cmd.value; break;
 
     default:
       issues.push({
@@ -342,6 +347,12 @@ export interface ReplayResult {
   durationMs: number;
   /** Warnings generated. */
   issues: ReplayIssue[];
+  /** Index of the last command run (-1: none). */
+  index: number;
+  /** Context state after that command. */
+  state: StateSnapshot;
+  /** Context state after the command before it (null when `index` is -1). */
+  prev: StateSnapshot | null;
 }
 
 /** Where the previous replay left `ctx`: the frame, the last command run, and its totals so far. */
@@ -355,6 +366,11 @@ interface Cursor {
   executed: number;
   skipped:  number;
   issues:   ReplayIssue[];
+  /** save() calls not yet restored, as the context counts them (restore() on an empty stack does nothing). */
+  depth:    number;
+  /** State after command `end`, and after `end - 1`. */
+  state:    StateSnapshot;
+  prev:     StateSnapshot | null;
 }
 
 /**
@@ -383,30 +399,46 @@ export function createReplayer() {
     if (!c || c.ctx !== ctx || c.commands !== commands || c.assets !== assets
         || c.width !== width || c.height !== height || limit < c.end) {
       resetContext(ctx);
-      cursor = { ctx, commands, assets, width, height, end: -1, executed: 0, skipped: 0, issues: [] };
+      cursor = { ctx, commands, assets, width, height, end: -1, executed: 0, skipped: 0, issues: [], depth: 0, state: readState(ctx, 0), prev: null };
     }
     const cur = cursor!;
 
-    for (let i = cur.end + 1; i <= limit; i++) {
-      try {
-        if (executeCommand(ctx, commands[i], cur.issues, i, assets)) cur.executed++; else cur.skipped++;
-      } catch (err) {
-        console.warn(`[CanvasLint] replay: skipping command at ${i} (${commands[i].method})`, err);
-        cur.issues.push({
-          kind:    'unknown-command',
-          message: `${commands[i].method} threw during replay and was skipped: ${err}`,
-          atIndex: i,
-        });
-        cur.skipped++;
-      }
-    }
-    cur.end = limit;
+    // Stop one short so the state before the selected command is read too; a forward step of one reuses it.
+    if (limit - 1 > cur.end) advance(cur, limit - 1);
+    if (limit > cur.end) advance(cur, limit);
 
     return {
       executed:   cur.executed,
       skipped:    cur.skipped,
       durationMs: performance.now() - t0,
       issues:     [...cur.issues],
+      index:      cur.end,
+      state:      cur.state,
+      prev:       cur.prev,
     };
   };
+}
+
+/** Runs commands `cur.end + 1 … to`, then reads the state; the state before the run becomes `cur.prev`. */
+function advance(cur: Cursor, to: number): void {
+  const { ctx, commands } = cur;
+  const before = cur.state;
+  for (let i = cur.end + 1; i <= to; i++) {
+    try {
+      if (executeCommand(ctx, commands[i], cur.issues, i, cur.assets)) cur.executed++; else cur.skipped++;
+      if (commands[i].method === 'save') cur.depth++;
+      else if (commands[i].method === 'restore' && cur.depth > 0) cur.depth--;
+    } catch (err) {
+      console.warn(`[CanvasLint] replay: skipping command at ${i} (${commands[i].method})`, err);
+      cur.issues.push({
+        kind:    'unknown-command',
+        message: `${commands[i].method} threw during replay and was skipped: ${err}`,
+        atIndex: i,
+      });
+      cur.skipped++;
+    }
+  }
+  cur.end   = to;
+  cur.prev  = before;
+  cur.state = readState(ctx, cur.depth);
 }

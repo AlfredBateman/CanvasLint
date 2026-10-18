@@ -46,6 +46,48 @@ test('findings: tab, header count, click selects the command, timeline marker, h
   await expect(panel.locator('.command-item--selected .command-item__index')).toHaveText('000');
 });
 
+test('state inspector: live context state at the selected command, diffed against the one before', async ({ context, baseUrl, openPanel, tabId }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  const panel = await openPanel(await tabId(page));
+  await page.evaluate(() => {
+    const ctx = document.querySelector('canvas')!.getContext('2d')!;
+    ctx.save();                    // 0
+    ctx.fillStyle = '#ff0000';     // 1
+    ctx.setLineDash([5, 3]);       // 2
+    ctx.filter = 'blur(2px)';      // 3
+    ctx.translate(10, 20);         // 4
+    ctx.rotate(Math.PI / 2);       // 5
+    ctx.fillRect(0, 0, 1, 1);      // 6
+  });
+  await expect(panel.locator('.timeline-bar__total')).toHaveText('/ 0001 frm');
+
+  const row = (key: string) => panel.locator(`.state-row[data-key="${key}"]`);
+  const pick = async (i: number) => { await panel.getByRole('tab', { name: /Commands/ }).click(); await panel.locator('.command-item').nth(i).click(); await panel.getByRole('tab', { name: 'State' }).click(); };
+
+  await pick(1);
+  await expect(panel.locator('.inspector__head')).toHaveText('After #1 set:fillStyle');
+  await expect(row('fillStyle')).toHaveClass(/state-row--changed/);
+  await expect(row('fillStyle')).toContainText('#000000 → #ff0000');
+  await expect(row('fillStyle').locator('.swatch')).toHaveCount(2); // before and after
+  await expect(row('saveDepth')).not.toHaveClass(/state-row--changed/);
+  await expect(panel.locator('.inspector__rest')).not.toHaveAttribute('open', '');
+
+  await pick(0);
+  await expect(row('saveDepth')).toContainText('0 → 1');
+
+  await pick(2);
+  await expect(row('lineDash')).toContainText('[] → [5, 3]');
+  await pick(3);
+  await expect(row('filter')).toContainText('none → blur(2px)');
+
+  await pick(4);
+  await expect(row('transform')).toContainText('1, 0, 0, 1, 10, 20');
+  await expect(row('transform')).toContainText('translate(10, 20) scale(1, 1) rotate(0°)');
+  await pick(5);
+  await expect(row('transform')).toContainText('0, 1, -1, 0, 10, 20');
+  await expect(row('transform')).toContainText('rotate(90°)');
+});
+
 test('findings: L001 from the real canvas metadata on a 2x display', async ({ context, baseUrl, openPanel, tabId }) => {
   const page = await context.newPage();
   await (await context.newCDPSession(page)).send('Emulation.setDeviceMetricsOverride', { width: 800, height: 600, deviceScaleFactor: 2, mobile: false });

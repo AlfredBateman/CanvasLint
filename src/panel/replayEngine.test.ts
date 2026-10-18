@@ -46,6 +46,34 @@ describe('createReplayer', () => {
     expect(calls.resetTransform).toBe(4);
   });
 
+  it('reports the state after the selected command and the one before it, and the save() depth', () => {
+    const { ctx, calls } = fakeContext();
+    const replay = createReplayer();
+    const commands: CanvasCommand[] = [
+      { method: 'save', args: [] },
+      { method: 'set:lineWidth', value: 3 },
+      { method: 'save', args: [] },
+      { method: 'restore', args: [] },
+      { method: 'restore', args: [] },
+      { method: 'restore', args: [] }, // empty stack: no-op, depth stays 0
+    ];
+
+    let r = replay(ctx, commands, 1, assets);
+    expect([r.index, r.prev?.saveDepth, r.state.saveDepth]).toEqual([1, '1', '1']);
+    expect([r.prev?.lineWidth, r.state.lineWidth]).toEqual(['1', '3']);
+
+    r = replay(ctx, commands, 2, assets); // one step forward: the old state becomes `prev`, no reset
+    expect([r.prev?.lineWidth, r.state.saveDepth, calls.resetTransform]).toEqual(['3', '2', 1]);
+
+    r = replay(ctx, commands, 5, assets);  // several steps: prev is the state after command 4
+    expect([r.prev?.saveDepth, r.state.saveDepth, calls.resetTransform]).toEqual(['0', '0', 1]);
+
+    r = replay(ctx, commands, 0, assets); // backward: replays from 0; prev is the initial state
+    expect([r.prev?.saveDepth, r.state.saveDepth, r.prev?.lineWidth, calls.resetTransform]).toEqual(['0', '1', '1', 2]);
+
+    expect(replay(ctx, [], -1, assets)).toMatchObject({ index: -1, prev: null }); // empty frame
+  });
+
   it('keeps the warnings of the commands already run', () => {
     const { ctx } = fakeContext();
     const replay = createReplayer();

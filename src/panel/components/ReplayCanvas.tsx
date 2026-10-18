@@ -25,7 +25,7 @@ export function ReplayCanvas() {
   // ponytail: size as of the canvas's first recorded command; a later resize of the source canvas isn't seen.
   const width         = usePanelStore((s) => s.canvases.find((c) => c.canvasId === s.canvasId)?.width  ?? 300); // the HTML canvas default
   const height        = usePanelStore((s) => s.canvases.find((c) => c.canvasId === s.canvasId)?.height ?? 150);
-  const { setWarnings } = usePanelStore(selectActions);
+  const { setWarnings, setInspected } = usePanelStore(selectActions);
 
   // Runs after React applied width/height (which clears the bitmap when they change).
   useEffect(() => {
@@ -35,6 +35,7 @@ export function ReplayCanvas() {
     if (!loaded) {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       setWarnings([]);
+      setInspected(null);
       return;
     }
     const { commands } = loaded.frame;
@@ -45,10 +46,11 @@ export function ReplayCanvas() {
       message: issue.message,
       atIndex: issue.atIndex,
     })));
+    setInspected({ index: result.index, state: result.state, prev: result.prev });
     if (result.durationMs > 100) {
       console.warn(`[CanvasLint:Replay] Slow replay: ${result.durationMs.toFixed(1)}ms for ${result.executed} commands`);
     }
-  }, [loaded, commandCursor, width, height, setWarnings, replay]);
+  }, [loaded, commandCursor, width, height, setWarnings, setInspected, replay]);
 
   return (
     <div className="replay-canvas-container">

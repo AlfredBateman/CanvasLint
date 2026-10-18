@@ -27,7 +27,7 @@ Coverage comes from enumerating `Object.getOwnPropertyNames()` of `CanvasRenderi
 - Contexts inside workers, including `transferControlToOffscreen()`
 - Iframes (`all_frames: false`)
 
-**Replay:** it only knows the typed variants in `src/types/canvas-commands.ts`. Newly captured methods and setters such as `roundRect`, `reset` and `set:filter` are recorded but replay as `unknown-command` warnings (S14).
+**Replay:** it only knows the typed variants in `src/types/canvas-commands.ts`. Newly captured methods and setters such as `roundRect` and `reset` are recorded (`set:direction` and `set:filter` replay since the State Inspector) but replay as `unknown-command` warnings (S14).
 
 ## Lint engine
 
@@ -41,6 +41,16 @@ Coverage comes from enumerating `Object.getOwnPropertyNames()` of `CanvasRenderi
 - A frame that hit the history's byte cap is cut short, so L003's "ends with an unmatched save" and L007 skip it. The newest frame of a >4096-command burst is re-linted as it grows.
 
 **Cost:** 3.6 ms median (p95 6.6 ms) for `lintFrame` on a 7,000-command frame with an identical previous frame (the worst case, since L007 serializes both), measured in Node with vitest, not in the panel. In live mode the loaded frame is linted at most once a second, and only when its id or length changed; the previous frame (for L007) is fetched once per lint. Measured in the panel with the bench load: +7 ms/s of main thread (docs/PERF.md).
+
+## State Inspector
+
+**Decision:** no parser. The replay engine runs the frame up to the selected command on the replay context, then `readState` (`src/panel/contextState.ts`) reads the context itself: the style, line, shadow, text, `filter`, `imageSmoothingEnabled` properties, `getLineDash()` and `getTransform()`. The same replayer is used, so selecting the next command runs one command, not the frame. To diff, the replayer stops one command short, reads, runs the last one, reads again; a step of one reuses the previous read.
+
+**Limits:**
+- The save() depth is counted by the replay engine (`save` +1, `restore` -1, not below 0, as the context does it); the context cannot report its stack.
+- It shows what replay produced, so it is wrong wherever replay is: a gradient or pattern `fillStyle` replays as `transparent` (S4-like), and a setter replay does not know yet shows its default.
+- A property this Chrome lacks, or whose getter throws, shows `n/a`. The matrix is rounded to 4 decimals (`rotate` leaves 6e-17). translate/scale/rotate ignores skew.
+- State comes from the frame alone (it starts from a default context), as the pixels do.
 
 ## Capture history and the idle-killed worker (S6, S7, idle kill)
 

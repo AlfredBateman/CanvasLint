@@ -24,6 +24,7 @@
 import { create } from 'zustand';
 
 import type { Finding } from '../lint';
+import type { StateSnapshot } from './contextState';
 import type { ConnectionStatus, RecordingStatus, ReplayWarning } from '../types/app-state';
 import type { CanvasMeta, Requests } from '../types/messages';
 
@@ -63,6 +64,8 @@ export interface UISlice {
   findings:      Finding[];
   /** Finding count per frame id, for the frames of this canvas linted so far (the timeline markers). */
   lintedFrames:  Record<number, number>;
+  /** Context state after the selected command (`index`) and the one before it; set by the replay. */
+  inspected:     { index: number; state: StateSnapshot; prev: StateSnapshot | null } | null;
 }
 
 // ─── Actions ─────────────────────────────────────────────────────────────────
@@ -91,6 +94,7 @@ export interface PanelActions {
   setCommandCursor: (index: number | null) => void;
   /** `frameId` null: no frame is loaded. */
   setFindings:      (frameId: number | null, findings: Finding[]) => void;
+  setInspected:     (inspected: UISlice['inspected']) => void;
 
   /** Clears all capture + UI state (the worker is told separately). */
   hardReset: () => void;
@@ -121,6 +125,7 @@ const INITIAL_UI: UISlice = {
   commandCursor: null,
   findings:      [],
   lintedFrames:  {},
+  inspected:     null,
 };
 
 // ─── Store ────────────────────────────────────────────────────────────────────
@@ -146,7 +151,7 @@ export const usePanelStore = create<PanelStore>()((set) => ({
       canvases: JSON.stringify(canvases) === JSON.stringify(s.canvases) ? s.canvases : canvases,
       canvasId: s.canvasId ?? canvases[0]?.canvasId ?? null,
     })),
-    selectCanvas: (canvasId) => set({ canvasId, frameRange: null, frameCursor: null, frame: null, commandCursor: null, findings: [], lintedFrames: {} }),
+    selectCanvas: (canvasId) => set({ canvasId, frameRange: null, frameCursor: null, frame: null, commandCursor: null, findings: [], lintedFrames: {}, inspected: null }),
     setFrameRange:    (frameRange) => set({ frameRange }),
     setFrameCursor:   (frameCursor) => set({ frameCursor, commandCursor: null }),
     setFrame:         (frame) => set({ frame }),
@@ -167,6 +172,12 @@ export const usePanelStore = create<PanelStore>()((set) => ({
         findings: same ? s.findings : findings,
         lintedFrames: counted || frameId === null ? s.lintedFrames : { ...s.lintedFrames, [frameId]: findings.length },
       };
+    }),
+
+    // The replay returns the same snapshot objects while nothing moved (live updates): keep the state, so the inspector doesn't re-render.
+    setInspected: (inspected) => set((s) => {
+      const o = s.inspected;
+      return o && inspected && o.index === inspected.index && o.state === inspected.state && o.prev === inspected.prev ? s : { inspected };
     }),
 
     hardReset: () => set((s) => ({ ...INITIAL_CAPTURE, ...INITIAL_UI, updates: s.updates + 1, epoch: s.epoch + 1 })),

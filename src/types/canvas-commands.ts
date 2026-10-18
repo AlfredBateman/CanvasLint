@@ -163,6 +163,8 @@ export interface SetTextBaselineCommand         extends SetterBase { method: 'se
 export interface SetGlobalCompositeOpCommand    extends SetterBase { method: 'set:globalCompositeOperation'; value: GlobalCompositeOperation }
 export interface SetImageSmoothingEnabledCommand extends SetterBase { method: 'set:imageSmoothingEnabled'; value: boolean }
 export interface SetImageSmoothingQualityCommand extends SetterBase { method: 'set:imageSmoothingQuality'; value: ImageSmoothingQuality }
+export interface SetDirectionCommand            extends SetterBase { method: 'set:direction';             value: CanvasDirection }
+export interface SetFilterCommand               extends SetterBase { method: 'set:filter';                value: string }
 
 // ─── Master union ──────────────────────────────────────────────────────────
 
@@ -192,7 +194,7 @@ export type SetterCommand =
   | SetShadowOffsetXCommand | SetShadowOffsetYCommand
   | SetFontCommand | SetTextAlignCommand | SetTextBaselineCommand
   | SetGlobalCompositeOpCommand | SetImageSmoothingEnabledCommand
-  | SetImageSmoothingQualityCommand;
+  | SetImageSmoothingQualityCommand | SetDirectionCommand | SetFilterCommand;
 
 /** All intercepted transform commands. */
 export type TransformCommand_ =

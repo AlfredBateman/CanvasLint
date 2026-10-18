@@ -287,6 +287,21 @@ button { font: inherit; color: inherit; }
 .finding__where { color: var(--fg-3); font-size: 10px; }
 .finding__docs  { padding: 6px 12px 6px 0; color: var(--fg-2); font-size: 10px; }
 
+/* ─── State inspector ────────────────────────────────────────────────────── */
+.inspector { flex: 1; overflow-y: auto; }
+.inspector ul { list-style: none; }
+.inspector__head { padding: 6px 12px; color: var(--fg-2); background: var(--bg-2); border-bottom: 1px solid var(--line); }
+.inspector__rest summary { padding: 6px 12px; color: var(--fg-3); font-size: 10px; cursor: pointer; border-bottom: 1px solid var(--line); }
+.inspector__rest summary span { font-weight: 400; }
+
+.state-row { display: flex; gap: 12px; padding: 3px 12px; border-bottom: 1px solid var(--line); border-left: 2px solid transparent; }
+.state-row--changed { border-left-color: var(--red); background: var(--bg-2); }
+.state-row__key { flex: 0 0 150px; color: var(--fg-3); }
+.state-row__val { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.state-row__before { color: var(--fg-3); }
+.state-row__sub { display: block; color: var(--fg-3); font-size: 10px; }
+.swatch { display: inline-block; width: 9px; height: 9px; margin-right: 5px; border: 1px solid var(--fg-3); vertical-align: -1px; }
+
 /* ─── Replay canvas ──────────────────────────────────────────────────────── */
 .replay-canvas-container {
   flex: 1;
