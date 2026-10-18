@@ -129,3 +129,50 @@ Manual, not in CI: see "Bench" in `CLAUDE.md`. Compare `npm run bench` medians a
 | Command scrub step avg / p95 | 5.25 / 6.0 ms | 5.12 / 6.0 ms | 3.7 / 4.5 ms |
 
 Within 5 % of the redesign numbers on every row. This is not an A/B against the previous commit in one session, so a change of that size would not show. The known gaps to the first table (scrub step, live mode) are the ones recorded above and are unchanged, not fixed.
+
+## The live-mode and scrub-step gaps, measured (after the final audit)
+
+The final audit found live mode at 47 ms/s (+42 %) and the scrub step at 5.58 ms (+51 %) against the "After" table, with no reason recorded. Measured here; the old numbers above are unchanged.
+
+**Not the machine.** `7b837b2` (the commit the "After" table measured) checked out in a temporary worktree outside the repo, `npm ci`, its own `npm run bench` (same script and page as HEAD), 3 × 30 s medians: live **34 ms/s**, pinned 6 ms/s, frame switch 21.3 ms, scrub step **3.87 ms**, rows 36 — the table's 33 / 6 / 21.1 / 3.7 / 36. HEAD (`c5fd770`), 3 × 30 s just before it: live 46 ms/s, pinned 7, frame switch 23.9 ms, scrub step 5.53 ms. (The page without the extension measured 3.71 and 4.23 ms in those two runs, so the page rows of that pair don't compare; the panel rows match the table at `7b837b2`.)
+
+**Which commit.** Every commit since `7b837b2` that changed `src/panel` or `src/lint`, built in that worktree and run back to back with one probe in the same session: the bench's load, then the panel's main-thread time split with CDP `Performance.getMetrics`, 3 × 10 s live and 3 × 300 scrub steps, medians:
+
+| Commit | Live task ms/s | Live script ms/s | Scrub step ms | Scrub task ms | Scrub style ms |
+|---|---:|---:|---:|---:|---:|
+| `7b837b2` ("After") | 33.5 | 11.7 | 3.83 | 3.06 | 0.14 |
+| `f33efec` lint in the panel | **39.4** | 13.2 | 4.23 | 3.38 | 0.15 |
+| `709a5dd` State Inspector | 40.2 | 14.3 | 4.46 | 3.56 | 0.16 |
+| `1c0d906` image-load replay | 38.1 | 13.7 | 4.21 | 3.38 | 0.14 |
+| `dc9e760` export/import | 40.1 | 13.6 | 4.21 | 3.40 | 0.14 |
+| `d7c1521` fonts | 40.9 | 14.5 | 4.39 | 3.55 | 0.15 |
+| `aea7444` UI redesign | 43.0 | 15.4 | **5.64** | 4.65 | **0.50** |
+| `8d7bb73` keyboard and a11y | 41.6 | 14.4 | 5.15 | 4.32 | 0.46 |
+| `069e008` 1.1.0 | 40.3 | 14.5 | 5.27 | 4.42 | 0.46 |
+| `c5fd770` this round's fixes | 39.2 | 14.2 | 5.03 | 4.17 | 0.45 |
+
+**Live mode: the lint pass.** The step is `f33efec` (+6 ms/s). The panel lints the newest frame once per second (`LIVE_LINT_MS`), and each lint also fetches the previous frame for L007 with a `GET_FRAME`; while following live the previous-frame cache does not hit, because the newest frame is about 25 ids further on at every update (read from the code at ~100 fps and 4 Hz updates, not measured). Not cheap to remove: Findings is the default tab, so gating lint on the tab changes nothing in the default state, and running it on idle moves the same work rather than removing it. Not changed.
+
+**Scrub step: the redesign, spread thin.** The step is `aea7444` (+1.25 ms). A `devtools.timeline` trace of 150 steps, panel main thread, ms per step, `7b837b2` → HEAD: whole task 3.66 → 4.94, `FunctionCall` (React) 1.08 → 1.44, `FireAnimationFrame` 0.76 → 1.08, `Paint` 1.03 → 1.34, `Layout` 0.42 → 0.56, `UpdateLayoutTree` 0.14 → 0.38, `Commit` 0.17 → 0.32. HEAD runs 3 style recalcs per step instead of 2 (13.9 elements instead of 7.9), none of them forced by script; both versions repaint the whole document twice per step. No single cause: the larger DOM and stylesheet cost a little in every phase. Tried: `contain: content` on the panes, timeline, header and footer cut `Paint` from 1.35 to 0.85 ms per step but left the whole task the same (4.90 → 4.87 ms); `contain: strict` broke the layout. Not changed.
+
+Both gaps stay open, now with these reasons, in docs/LEDGER.md.
+
+## 1.1.0 final
+
+`npm run bench`, 3 × 30 s medians, next to the "After" table at the top (`7b837b2`). Commit `c5fd770`.
+
+| | 1.1.0 final | "After" (`7b837b2`) |
+|---|---:|---:|
+| Page frame time without extension | 4.23 ms | 3.73 ms |
+| Page frame time with extension | 4.58 ms | 4.07 ms |
+| Frame time p95 with extension | 9.7 ms | 8.6 ms |
+| Worker CPU per page frame | 1.62 ms | 1.55 ms |
+| Worker heap after 30 s | 32.4 MB | 32.6 MB |
+| Command-list rows in the DOM | 35 | 36 |
+| Panel main thread, live | 46 ms/s | 33 ms/s |
+| Panel main thread, pinned | 7 ms/s | 6 ms/s |
+| Frame switch avg | 23.9 ms | 21.1 ms |
+| Scrub step avg | 5.53 ms | 3.7 ms |
+| Bench page fps, panel live | 100.2 | 111.4 |
+
+The page rows are within the machine's drift (without the extension it measured 4.23 against 3.73 ms; with it, the overhead is +8 % against +9 %). The panel rows are the two gaps above.
