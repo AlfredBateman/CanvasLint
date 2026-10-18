@@ -157,3 +157,82 @@ Stale comments found on the way. They are not over-engineering, but they are wro
 5. S4: at least emit an `unresolved-ref` warning for a `Path2D` argument in `fill`/`stroke`/`clip`. S5: validate the method names and argument types in the worker, and limit `ref.data` to `http(s):` and `data:image/`. S10: cache image load failures.
 6. Profile the panel's live-mode and scrub-step gaps, or record a reason in PERF.md, as `CLAUDE.md` asks.
 7. The ponytail list above.
+
+## Follow-up
+
+Date: 2026-10-18, on branch `v1.1` after `f3922b7`. Every finding above, with the commit that fixed it or its status. Each fix has a test written first and seen failing against the previous code, unless noted. Nothing was merged, tagged or pushed. The audit's probes (`probes.e2e.ts`, `manual.mjs` in the audit's scratch clone) were still there; they are now permanent tests in `e2e/` (listed at the end) and `e2e/manual.mjs`.
+
+### What did not hold
+
+| # | Finding | Status |
+|---|---|---|
+| 1 | S2 only partly fixed: clip region and current path survive a replay | **Fixed** – 14dfb50 (`ctx.reset()`; the hand-written reset is gone; unit tests count `reset()` on the fake context; e2e: clip from frame A visited, then B, then A again; path probe) |
+| 2 | After a worker restart, a navigation keeps the old page's canvases | **Fixed** – 2355d55 (per-page-load id on every relay port; canvases kept per tab, page load and canvas id; e2e as the probe, plus the replay size and the notice) |
+| 3 | `drawImage` from a canvas source replays nothing, undocumented | **Documented, not replayed** (scope decision) – c5fd770 (own warning "drawImage from a canvas is not replayed", unit + e2e; README Known limitations). Seen on excalidraw.com with `e2e/manual.mjs` after the change. Ledger: open |
+| 4 | A tab paused before a worker restart can't be resumed | **Fixed** – 0c92a18 (cause measured first: the restarted worker said `recording`, the page stayed paused, 0 relay connects. The page now reports its capture state on every port and the worker adopts it; a panel subscribing to a tab without a port asks the page to dial in) |
+| 5 | README: "both sides use the same back-off" | **Fixed** – c09e361 (sentence corrected; the helper was later inlined into the panel, e46d356) |
+| 6 | Bench gaps (live +42 %, scrub step +51 %) recorded without a reason | **Reason measured, not fixed** – 71d53ca (docs/PERF.md: `7b837b2` re-measured in a worktree gives the table's numbers today; per-commit probe: live +6 ms/s from the lint commit `f33efec`, scrub step +1.25 ms from the redesign `aea7444`, spread over rendering phases; no cheap fix). Ledger: open |
+
+### Still open in the audit, now
+
+| Item | Status |
+|---|---|
+| S4 `fill/stroke/clip(Path2D)` | **Fixed** – 59a8b68 (Path2D constructor and methods intercepted, real Path2D rebuilt in replay; e2e pixel-identical, 0 differing bytes) |
+| S5 forged page messages | **Fixed** – 085eef3, 7b0457a (every batch and `CANVAS_META` checked in the worker, dropped and counted; per-chunk method lists; image refs only from `http:`, `https:`, `data:image/`; requests answered for the port's own tab). What is left (public sentinel, well-formed fake commands, the count not shown in the panel) is a ledger open item |
+| S10 video and failed images re-fetched | **Open**, unchanged |
+| The other `[ ]` items (per-tab cap, carried-over state, unknown methods, gradients, replay size, lint scope, import limits) | **Open**, unchanged |
+
+### Over-engineering list
+
+| # | Cut | Status |
+|---|---|---|
+| 1 | `resetContext` → `ctx.reset()` | Done – 14dfb50 |
+| 2 | `backoff.ts` interface and factory for one caller | Done – e46d356 |
+| 3 | Two replay-warning types | Done – af94363 |
+| 4 | `RecordingStatus` `'error'` | Done – 3efec85 |
+| 5 | `tabId` in every request | Done – 7b0457a (it was also a hole: a port could read another tab's history; e2e) |
+| 6 | Unused `PAGE_NAVIGATED`/`HARD_RESET` payloads | Done – e4c7b47 |
+| 7 | Five sub-unions in `canvas-commands.ts` | Done – dd94a5a (there were six) |
+| 8 | `console.debug` on every page | Done – 78d9c49 |
+
+None skipped. Stale comments: `SerializedRef`'s WeakMap lookup and the replay header's placeholder rectangle and `Path2D` lines – 59a8b68; the content script's "≤60/s" – the bookkeeping commit.
+
+### Found during the follow-up
+
+- **Pages outside a secure context threw from their own canvas calls** – 1ea9324. Ref ids came from `crypto.randomUUID()`, which only exists in a secure context; on a plain-http page `fillStyle = gradient`, `drawImage(img)` or `fill(path)` threw `TypeError: crypto.randomUUID is not a function` into the page. Fixed with a per-page prefix and counter, and `record()` can no longer throw into the page. e2e on a routed `http://canvaslint.test/`.
+- **One method list per tab** – 085eef3. Every batch replaced it, so a forged batch relabeled every stored frame (this is why the audit's S5 probe saw `totallyFake`).
+- **S5's first version cost +72 % worker CPU** (1.59 → 2.73 ms per page frame): a second walk over every batch. The check now also does the split by canvas, one walk, and avoids `%` on headers that arrive as heap doubles; worker 1.52 ms per frame (085eef3). Its per-chunk copy then made the push-cost unit test fail under load (ratio 2.5–3.3 against the limit 3); fixed in 0fc3ee1 (ratio 1.4–2.2).
+- **Back/forward cache**: the audit could not test it because Playwright starts Chromium with `--disable-back-forward-cache`. With that flag dropped (harness option `bfcache`) the page is restored from the cache, and the bug is real: the restored page keeps a relay port that delivers nothing, so it captures nothing more (0 frames, 0 canvases after two batches). Not fixed (outside this round); pinned with `test.fail` "bfcache restore (ledger)". Ledger: open.
+- **Script artifact noted in the audit** (re-selecting the selected canvas clears the frame state): not changed; a user can't trigger it.
+
+### Real pages again (`node e2e/manual.mjs`, after 78d9c49)
+
+| Page | Panel errors | Page errors | Replay warnings |
+|---|---|---|---|
+| excalidraw.com | none | none | "drawImage from a canvas is not replayed", `Unknown command method: roundRect` |
+| particles.js.org | none | none | none (2 canvases listed this time, the audit saw 1; one had no painted pixels; not investigated) |
+| chartjs.org bar sample | none | none | none |
+
+### The audit's probes as permanent tests
+
+| Probe | Test |
+|---|---|
+| B4 `setLineDash` | `panel.e2e.ts` "B4: setLineDash replays without aborting the rest of the frame" |
+| S2 clip | `panel.e2e.ts` "S2: a clip set in one frame does not leak into the replay of another" |
+| S2 path | `panel.e2e.ts` "S2: stepping back replays from a context without the current path" |
+| Restart + navigation | `capture.e2e.ts` "worker restart, then navigation: …" |
+| bfcache | `capture.e2e.ts` "bfcache restore (ledger): …" (`test.fail`) |
+| Paused tab after a restart | `capture.e2e.ts` "worker restart while paused: …" |
+| S5 forged batch | `capture.e2e.ts` "S5: forged page messages are dropped and counted; …" |
+| S4 `fill(Path2D)` | `panel.e2e.ts` "S4: a stroked, filled and clipped Path2D replays pixel-identically" |
+| Real pages (`manual.mjs`) | `e2e/manual.mjs` (needs the network, not in `npm test`) |
+
+### Suite from a clean `npm ci` (after 78d9c49, with the bookkeeping changes)
+
+| Step | Result |
+|---|---|
+| `npm ci` | 195 packages, 0 vulnerabilities |
+| `npm run type-check`, `npm run lint`, `npm run build` | pass; 0 source maps in `dist/` |
+| `npm test` | 48 unit (6 files) pass; e2e 47 passed (46 tests, plus the pinned bfcache test failing as expected), 1 skipped (the screenshot generator) |
+| `npm run test:e2e` | the same 47 passed, 1 skipped |
+| `npm audit` | 0 vulnerabilities |

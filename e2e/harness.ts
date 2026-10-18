@@ -31,6 +31,8 @@ export interface WorkerState {
 }
 
 interface Fixtures {
+  /** Option: keep Chromium's back/forward cache on (Playwright turns it off by default). */
+  bfcache: boolean;
   baseUrl: string;
   extensionId: string;
   /** Resolves a page's chrome tab id (matched by its current URL, which must be unique). */
@@ -64,18 +66,21 @@ function serve(): Promise<{ url: string; close: () => Promise<void> }> {
 }
 
 export const test = base.extend<Fixtures & InternalFixtures>({
+  bfcache: [false, { option: true }],
+
   baseUrl: async ({}, use) => {
     const s = await serve();
     await use(s.url);
     await s.close();
   },
 
-  context: async ({}, use) => {
+  context: async ({ bfcache }, use) => {
     const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'canvaslint-e2e-'));
     // channel 'chromium' = Playwright's bundled Chromium in new headless mode (extensions work).
     const context = await chromium.launchPersistentContext(userDataDir, {
       channel: 'chromium',
       args: [`--disable-extensions-except=${DIST}`, `--load-extension=${DIST}`],
+      ...(bfcache && { ignoreDefaultArgs: ['--disable-back-forward-cache'] }),
     });
     await use(context);
     await context.close();

@@ -264,3 +264,16 @@ test('a 10,000-command frame renders only the visible rows of the command list',
   await expect(panel.locator('.command-item__index').last()).toHaveText('9999');
   expect(await rows.count()).toBeLessThan(100);
 });
+
+test('B4: setLineDash replays without aborting the rest of the frame', async ({ context, baseUrl, openPanel, tabId }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  const panel = await openPanel(await tabId(page));
+  await page.evaluate(() => {
+    const ctx = document.querySelector('canvas')!.getContext('2d')!;
+    ctx.setLineDash([4, 2]); ctx.beginPath(); ctx.moveTo(0, 5); ctx.lineTo(200, 5); ctx.stroke();
+    ctx.fillStyle = '#ff0000'; ctx.fillRect(0, 50, 10, 10);
+  });
+  await expect(panel.locator('.command-item')).toHaveCount(7);
+  await expect.poll(async () => (await replayPixels(panel, [[5, 55]]))[2]).toEqual([255, 0, 0, 255]);
+  await expect(panel.locator('.canvas-foot__issues')).toHaveCount(0);
+});

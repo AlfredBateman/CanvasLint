@@ -339,3 +339,24 @@ test("a panel's requests read only the tab it subscribed to", async ({ context, 
   }), [idA, idB]);
   expect(sizes).toEqual([[200, 100]]); // A's canvas, not B's 400×300
 });
+
+test.describe('with the back/forward cache on', () => {
+  test.use({ bfcache: true });
+
+  // Known bug, ledger "Extra open items: back/forward cache restore": the restored page keeps a relay port that
+  // delivers nothing (no throw, no onDisconnect), and CANVAS_META is never sent again.
+  test.fail('bfcache restore (ledger): a page restored by Back keeps capturing and lists its canvas', async ({ context, baseUrl, workerState }) => {
+    const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+    await draw(page, 3);
+    await expect.poll(async () => (await workerState(page)).commandCount).toBe(3);
+    await page.evaluate(() => addEventListener('pageshow', (e) => { (window as unknown as { __restored: boolean }).__restored = e.persisted; }));
+    await page.goto(`${baseUrl}/big.html`);
+    await waitForInject(page);
+    await draw(page, 1);
+    await page.goBack({ waitUntil: 'commit' }); // a page restored from the cache fires no load event
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __restored?: boolean }).__restored)).toBe(true); // from the cache, not reloaded
+    await draw(page, 2);
+    await expect.poll(async () => (await workerState(page)).commandCount).toBe(2);
+    expect((await workerState(page)).canvases.map((c) => [c.canvasId, c.width, c.height])).toEqual([[0, 200, 100]]);
+  });
+});

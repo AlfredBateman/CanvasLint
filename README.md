@@ -106,6 +106,7 @@ content script (isolated world)     src/content
    │  forwards over one long-lived port per tab ('content-relay')
    ▼
 service worker                      src/background
+   │  checks every batch from the page (it can be forged) and drops what fails;
    │  per tab: frames = one canvas between two animation-frame flushes;
    │  oldest whole frames evicted past 10,000 frames or ~32 MiB (estimated);
    │  answers LIST_CANVASES / LIST_FRAMES / GET_FRAME / GET_RECORDING
@@ -120,8 +121,9 @@ are skipped with a warning
 ```
 
 Arguments that can't cross the message boundary (images, gradients, `Path2D`,
-`ImageData`) become an opaque reference (`SerializedRef`); an image's `src` is
-kept once per ref and sent with the frame. Each canvas's size, DPR and context
+`ImageData`) become an opaque reference (`SerializedRef`); an image's `src`, or
+how a `Path2D` was built, is kept once per ref and sent with the frame, so
+replay can rebuild it. Each canvas's size, DPR and context
 attributes are sent once as `CANVAS_META`, just before its first recorded
 command. The list of intercepted methods and setters, and what is not covered,
 is in [docs/DECISIONS.md](docs/DECISIONS.md) "Interception coverage".
@@ -177,26 +179,31 @@ is in [docs/DECISIONS.md](docs/DECISIONS.md) "Interception coverage".
 
 ## Known limitations
 
-From [docs/LEDGER.md](docs/LEDGER.md); this is what is still open.
+From [docs/LEDGER.md](docs/LEDGER.md): its open items, in plain words.
 
 **Capture**
 - History recorded while DevTools is closed is lost once the tab stops drawing
   for 30 s and the worker is stopped; the panel then says "capture was
-  interrupted". After such a restart a paused tab can't be resumed until it
-  reloads (read from the code, not tested).
+  interrupted".
 - The history cap is per tab: N drawing tabs can hold N × 32 MiB.
-- Not intercepted: getters, `Path2D` construction, contexts inside workers
-  (including `transferControlToOffscreen()`), iframes (`all_frames: false`).
-- The page ↔ extension `postMessage` boundary uses a public sentinel and no
-  schema validation, and the panel fetches a ref's `data` URL without
-  restriction (S5). Imported files are validated and their remote image URLs
-  dropped, but live captures are not.
+- Not intercepted: getters, contexts inside workers (including
+  `transferControlToOffscreen()`), iframes (`all_frames: false`).
+- A page restored by Back from the browser's back/forward cache records
+  nothing more until it is reloaded, and its canvas list is lost (a known bug,
+  pinned by a failing test).
+- Any script on the page can still post well-formed commands it never drew,
+  or pause its own capture; that only affects its own tab. The worker drops
+  and counts malformed messages, but the panel does not show the count. A real
+  command over the caps (a `fillText` over 10,000 characters, an image `data:`
+  URL over 8 Mi characters, a dash list over 1,024 entries) is dropped too.
 
 **Replay**
 - A frame replays from a cleared, default context: state and pixels from
   earlier frames are not carried over.
-- `fill`/`stroke`/`clip` with a `Path2D` argument replay against the current
-  path, not the path passed in, with no warning (S4).
+- `drawImage` from another canvas is not replayed: the panel draws nothing for
+  it and lists "drawImage from a canvas is not replayed". Apps that keep layers
+  or sprites in a second canvas (Excalidraw's scene, for one) replay empty or
+  incomplete.
 - Gradient and pattern styles replay as `transparent` (so the inspector shows
   transparent too); methods and setters added after the replay list was
   written (`roundRect`, `reset`, `fontKerning`, …) replay as `unknown-command`
@@ -218,13 +225,17 @@ From [docs/LEDGER.md](docs/LEDGER.md); this is what is still open.
   64 MiB port-message limit may never arrive from the worker (not tested).
 
 **Performance**
-- With the panel open in live mode, the bench page drops from about 245 to 111
-  fps while the panel itself uses 33 ms/s of main thread; I did not isolate the
-  cause (the panel is a second page in the same headless browser).
-- Since the UI redesign the scrub step is 5.12 ms against 4.07 ms before it
-  (+26 %), cause not isolated ([docs/PERF.md](docs/PERF.md)).
+- With the panel open in live mode the bench page drops from about 245 to
+  about 100 fps; not isolated (the panel is a second page in the same headless
+  browser). The panel itself uses 43–46 ms/s of main thread in live mode,
+  against 33 before the lint pass, which lints the newest frame once a second.
+- One command step in the panel takes 5.3–5.6 ms, against 3.7 ms before the
+  lint pass and the UI redesign; measured per commit, spread over rendering,
+  no single cause ([docs/PERF.md](docs/PERF.md)).
 - The bench covers one numeric-heavy load; `fillText`, gradient and
-  image-heavy pages are not measured.
+  image-heavy pages are not measured. Pages that build many `Path2D` objects
+  pay for recording each path's construction (a probe: 1,000 paths of 200
+  segments took 22 ms to build instead of 5).
 
 **Not tested:** screen-reader output, a real mouse drag, the narrow layout
 beyond screenshots, export time and memory on a full 32 MiB history.

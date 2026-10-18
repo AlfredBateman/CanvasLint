@@ -7,7 +7,8 @@
  * script can draw.
  *
  * ── Batching contract ────────────────────────────────────────────────────────
- * The inject script sends one CANVAS_COMMAND_BATCH per animation frame (≤60/s).
+ * The inject script sends one CANVAS_COMMAND_BATCH per animation frame (one per
+ * display refresh, so above 60/s on faster displays), plus one per 4,096 commands.
  * This script forwards each batch to the background over a long-lived Port
  * ('content-relay') using port.postMessage — a cheap zero-handshake write.
  * CANVAS_META (once per canvas, just before its first batch) goes the same way.
