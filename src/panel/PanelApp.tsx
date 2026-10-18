@@ -79,7 +79,7 @@ export function PanelApp() {
     const meta = canvases.find((c) => c.canvasId === id);
     setBusy('export');
     try {
-      const got = meta && await workerRequest('GET_RECORDING', { tabId: chrome.devtools.inspectedWindow.tabId, canvasId: meta.canvasId });
+      const got = meta && await workerRequest('GET_RECORDING', { canvasId: meta.canvasId });
       if (!got) { setFileError('Nothing to export: the canvas has no frames left.'); return; }
       download(await encodeRecording(buildRecording(meta, got.frames, got.assets)), recordingFileName(meta.canvasId));
       setFileError(null);

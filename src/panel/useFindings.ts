@@ -24,7 +24,6 @@ export function useFindings(request: Request): void {
   const firstId = usePanelStore((s) => s.frameRange?.firstId ?? null);
   const epoch   = usePanelStore((s) => s.epoch);
   const live    = usePanelStore((s) => s.frameCursor === null);
-  const tabId   = chrome.devtools.inspectedWindow.tabId;
   // A frame is final once the next one exists, so the previous frame never changes; `epoch` guards restarted ids.
   const prevCache = useRef<{ epoch: number; frame: Frame } | null>(null);
   // What was linted last: a live update that refetched an unchanged frame is not linted again.
@@ -48,7 +47,7 @@ export function useFindings(request: Request): void {
         if (cached && cached.epoch === epoch && cached.frame.canvasId === frame.canvasId && cached.frame.id === frame.id - 1) {
           prev = cached.frame;
         } else {
-          prev = (await request('GET_FRAME', { tabId, canvasId: frame.canvasId, frameId: frame.id - 1 }))?.frame;
+          prev = (await request('GET_FRAME', { canvasId: frame.canvasId, frameId: frame.id - 1 }))?.frame;
           prevCache.current = prev ? { epoch, frame: prev } : null;
         }
       }
@@ -57,5 +56,5 @@ export function useFindings(request: Request): void {
       actions.setFindings(frame.id, lintFrame(frame, meta, prev));
     })().catch(() => { /* port dropped; the reconnect snapshot reloads the frame */ }), wait);
     return () => { stale = true; clearTimeout(timer); };
-  }, [loaded, meta, firstId, epoch, live, tabId, request, actions]);
+  }, [loaded, meta, firstId, epoch, live, request, actions]);
 }

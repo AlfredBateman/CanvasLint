@@ -19,21 +19,20 @@ export function useFrames(request: Request): void {
   const canvasId    = usePanelStore((s) => s.canvasId);
   const frameCursor = usePanelStore((s) => s.frameCursor);
   const lastId      = usePanelStore((s) => s.frameRange?.lastId ?? null);
-  const tabId       = chrome.devtools.inspectedWindow.tabId;
 
   useEffect(() => {
     let stale = false;
     (async () => {
-      const canvases = await request('LIST_CANVASES', { tabId });
+      const canvases = await request('LIST_CANVASES', {});
       if (stale) return;
       actions.setCanvases(canvases);
       const selected = usePanelStore.getState().canvasId;
       if (selected === null) return;
-      const range = await request('LIST_FRAMES', { tabId, canvasId: selected });
+      const range = await request('LIST_FRAMES', { canvasId: selected });
       if (!stale) actions.setFrameRange(range);
     })().catch(() => { /* port dropped; the reconnect snapshot retries */ });
     return () => { stale = true; };
-  }, [updates, canvasId, tabId, request, actions]);
+  }, [updates, canvasId, request, actions]);
 
   const frameId = frameCursor ?? lastId;
   // Only a canvas's newest frame can still grow (an eager flush sends part of it early): refetch it on every update.
@@ -41,9 +40,9 @@ export function useFrames(request: Request): void {
   useEffect(() => {
     if (canvasId === null || frameId === null) { actions.setFrame(null); return; }
     let stale = false;
-    request('GET_FRAME', { tabId, canvasId, frameId })
+    request('GET_FRAME', { canvasId, frameId })
       .then((frame) => { if (!stale) actions.setFrame(frame); })
       .catch(() => { /* as above */ });
     return () => { stale = true; };
-  }, [canvasId, frameId, refresh, tabId, request, actions]);
+  }, [canvasId, frameId, refresh, request, actions]);
 }

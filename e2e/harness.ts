@@ -125,7 +125,7 @@ export const test = base.extend<Fixtures & InternalFixtures>({
         const request = (type: string, payload: object) => new Promise<any>((resolve) => {
           const reqId = nextId++;
           replies.set(reqId, resolve);
-          port.postMessage({ type, id: reqId, payload: { tabId: tab, ...payload } });
+          port.postMessage({ type, id: reqId, payload });
         });
         port.postMessage({ type: 'DEVTOOLS_INIT', payload: { tabId: tab } });
         const state = await snapshot;

@@ -320,3 +320,22 @@ test('S5: forged page messages are dropped and counted; worker and panel keep wo
   await draw(page, 2);
   await expect(panel.locator('.command-item')).toHaveCount(2);
 });
+
+test("a panel's requests read only the tab it subscribed to", async ({ context, baseUrl, workerState, extPage, tabId }) => {
+  const a = await openCanvasPage(context, `${baseUrl}/test.html?a`);
+  const b = await openCanvasPage(context, `${baseUrl}/big.html?b`);
+  await draw(a, 1);
+  await b.evaluate(() => document.querySelector('canvas')!.getContext('2d')!.fillRect(0, 0, 1, 1));
+  await expect.poll(async () => (await workerState(b)).commandCount).toBe(1);
+  const [idA, idB] = [await tabId(a), await tabId(b)];
+  // Subscribed to A, asking with B's id in the payload (as requests used to carry one).
+  const sizes = await (await extPage()).evaluate(([tabA, tabB]) => new Promise<unknown>((resolve) => {
+    const port = chrome.runtime.connect({ name: 'devtools' });
+    port.onMessage.addListener((m) => {
+      if (m.type === 'WORKER_SNAPSHOT') port.postMessage({ type: 'LIST_CANVASES', id: 1, payload: { tabId: tabB } });
+      if (m.type === 'REPLY') { port.disconnect(); resolve(m.payload.map((c: { width: number; height: number }) => [c.width, c.height])); }
+    });
+    port.postMessage({ type: 'DEVTOOLS_INIT', payload: { tabId: tabA } });
+  }), [idA, idB]);
+  expect(sizes).toEqual([[200, 100]]); // A's canvas, not B's 400×300
+});

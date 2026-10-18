@@ -167,8 +167,7 @@ function sendControl(tabId: number, cmd: ContentControlMessage['payload']['cmd']
   if (port) post(port, { type: 'CONTROL', payload: { cmd } });
 }
 
-function answer(msg: RequestMessage): unknown {
-  const { tabId } = msg.payload;
+function answer(tabId: number, msg: RequestMessage): unknown {
   switch (msg.type) {
     case 'LIST_CANVASES': return pages.get(tabId)?.canvases ?? [];
     case 'LIST_FRAMES':   return histories.get(tabId)?.listFrames(msg.payload.canvasId) ?? null;
@@ -312,7 +311,7 @@ function onPanelMessage(port: chrome.runtime.Port, message: PanelToWorkerMessage
     case 'LIST_FRAMES':
     case 'GET_FRAME':
     case 'GET_RECORDING':
-      post(port, { type: 'REPLY', id: message.id, payload: answer(message) });
+      post(port, { type: 'REPLY', id: message.id, payload: answer(tabId, message) });
       break;
 
     case 'START_RECORDING':
