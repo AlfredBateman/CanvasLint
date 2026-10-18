@@ -1,16 +1,165 @@
 # CanvasLint
 
-I wanted to scrub through Canvas 2D draw calls the way the Network panel lets
-you scrub through requests — pick a point in a page's rendering history and
-see exactly what the canvas looked like at that moment. This is a Manifest V3
-Chrome extension that does that: it records every `CanvasRenderingContext2D`
-call a page makes, keeps them per canvas and per animation frame, replays a
-frame into a DevTools panel, and lets you step through its commands.
+A Chrome extension that records what a web page draws on a canvas and lets you
+scrub back through it, step by step, in DevTools.
 
-Version 1.1.0 adds a lint pass over the recorded calls, a state inspector,
-and export/import of recordings. It is not an accessibility or DOM linter, and
-only 2D contexts are intercepted (WebGL, WebGPU and `bitmaprenderer` are left
-alone).
+I wanted to scrub through Canvas 2D draw calls the way the Network panel lets
+you scrub through requests: pick a point in a page's rendering history and see
+exactly what the canvas looked like at that moment. This is the result. It is
+version 1.1.0, built and tested by one person, and the limits are listed below
+rather than hidden.
+
+## What is this, in plain words
+
+A canvas is a drawing area on a web page. A program draws on it with code,
+line by line: "move here, draw a circle, fill it green". Games, charts and
+drawing apps work this way. Browser developer tools can show you a page's HTML
+and its network traffic, but they can't show you what was drawn on a canvas or
+in what order; all you get is the finished picture. CanvasLint records those
+drawing instructions while the page runs and puts them in a new DevTools panel,
+so you can drag along a timeline, like scrubbing through a video, and stop at
+any moment to see the canvas as it was and the instructions that made it.
+
+| Live capture | A scrubbed frame, State inspector open | Findings |
+|---|---|---|
+| ![The panel following a page live: timeline, command list, replay canvas](docs/screenshots/live-capture.png) | ![Frame 10 replayed up to command 6, the State tab showing what that command changed](docs/screenshots/scrubbed-state-inspector.png) | ![The Findings tab listing an unbalanced save() and a redundant fillStyle](docs/screenshots/findings.png) |
+
+All three come from [demo/demo.html](demo/demo.html) with the real extension
+loaded (`npm run shots`, [e2e/screenshots.e2e.ts](e2e/screenshots.e2e.ts)). The
+generator adds two sloppy lines to one frame of the demo (a repeated
+`fillStyle` and a `save()` that is never restored) so that Findings has
+something real to report.
+
+## Who it's for, and who it isn't
+
+For you if you write canvas code by hand: small games, creative coding, charts
+you draw yourself, or a library that draws on a canvas and you want to see what
+it really sends. It works on 2D canvases (`getContext('2d')`, and an
+`OffscreenCanvas` that the page itself draws on).
+
+Not for you if your canvas is WebGL or WebGPU: those are not intercepted, and
+neither is `bitmaprenderer`. Canvases inside iframes and inside web workers
+are not captured either (`all_frames: false` in the manifest). It is also not
+a DOM or accessibility linter, despite the name; "lint" here means checks on
+canvas drawing calls.
+
+## What you get
+
+- **Timeline:** one tick per frame (what one canvas drew between two screen
+  refreshes). Drag it, or use the arrow keys; jump to the live edge; pause and
+  resume capture.
+- **Command list:** every drawing call in the selected frame. Pick one and the
+  canvas is shown as it was right after that call.
+- **State inspector with diff:** the canvas's settings (colors, line width,
+  transform, `save()` depth, …) after the selected command, with what that
+  command changed shown as `was → now`.
+- **Lint findings:** seven checks on the frame you are looking at, each with a
+  link to MDN:
+  1. blurry on high-DPI screens (the canvas's pixel size doesn't match its size
+     on screen times the screen's pixel ratio);
+  2. a setting set to the value it already has, with no drawing in between;
+  3. `save()` and `restore()` that don't pair up;
+  4. `getImageData` called twice or more in a frame without telling the browser
+     (`willReadFrequently`);
+  5. a shadow switched on while 100+ draw calls run;
+  6. `drawImage` at positions that aren't whole numbers;
+  7. a frame of 50+ commands identical to the one before (a guess, marked as a
+     heuristic).
+- **Export / import:** save one canvas's recording to a file, and open it later
+  or on another machine.
+
+## Download and install
+
+1. Download `canvas-lint-v1.1.0.zip` from the
+   [Releases page](https://github.com/AlfredBateman/CanvasLint/releases).
+2. Unzip it.
+3. Open `chrome://extensions` in Chrome (114 or newer).
+4. Enable **Developer mode** (top right).
+5. Click **Load unpacked** and select the unzipped folder.
+
+Then open a page that uses a canvas (for a quick try, [demo/demo.html](demo/demo.html)
+from this repo), open Chrome DevTools on that tab and switch to the
+**CanvasLint** panel.
+
+## What it can't do yet
+
+From the open items in [docs/LEDGER.md](docs/LEDGER.md), in plain words (the
+full list with reasons is under [Known limitations](#known-limitations)):
+
+- **If a page draws one canvas onto another** (`drawImage` with a canvas as the
+  source, which apps use to cache layers or sprites), the panel doesn't replay
+  that part: it draws nothing for it and says so in the warnings. An app that
+  works this way, such as Excalidraw's scene canvas, replays empty or
+  incomplete.
+- Each frame is replayed from a blank canvas. What earlier frames left behind
+  (pixels, the current color, a clip) is not carried over.
+- Gradients and patterns replay as transparent. Newer canvas methods such as
+  `roundRect` show up as "unknown command" and are not drawn.
+- The replay canvas has the size the source canvas had at its first drawing; a
+  later resize is not seen.
+- Only the frame you are viewing is checked by the lint rules, not the whole
+  history.
+- The history cap is per tab (10,000 frames or about 32 MiB), so several
+  drawing tabs each hold their own.
+- A page restored with the browser's Back button records nothing more until
+  you reload it (a known bug, pinned by a failing test).
+- Import takes one recording at a time, and only inline images replay from a
+  file.
+- Video sources and images that failed to load are fetched again on every
+  replay.
+- The panel is slower than it was before I added the lint pass and the redesign
+  (numbers in [docs/PERF.md](docs/PERF.md)).
+
+## Privacy
+
+I checked each of these in the code and the manifest:
+
+- **Nothing is sent anywhere by the extension.** There is no `fetch`,
+  `XMLHttpRequest`, `WebSocket` or `sendBeacon` in `src/`, no remote script or
+  stylesheet in the panel or popup, and no font download. An end-to-end test
+  fails if the panel or popup requests anything from another origin
+  (`e2e/privacy.e2e.ts`).
+- **Two things do touch the network, both because you asked for them.** If a
+  frame you replay drew an image from a web address, the panel loads that
+  image again from the same address (only `http(s):` and `data:image/`
+  addresses; [replayEngine.ts](src/panel/replayEngine.ts)). And a "docs" link in
+  Findings opens MDN when you click it.
+- **Recorded drawing stays in memory.** History lives in the extension's
+  service worker memory, per tab, and is gone when the worker or the tab is. A
+  small marker (tab ids and canvas sizes, no drawing content) is kept in
+  `chrome.storage.session`. Nothing is written to disk unless you press Export,
+  and that file contains what the page drew, including any `fillText` content.
+- **Permissions:** `storage`, plus access to all sites, because the capture
+  script has to run on every page at `document_start`. Capture is on by default
+  on every page.
+
+## What's new in 1.1.0
+
+- **Frames instead of guessed "blocks".** Recording is now per canvas and per
+  animation frame; the old parser that tried to guess where a drawing started
+  and ended is gone. Several canvases per page and several tabs work, and each
+  tab keeps its own history.
+- **Capture from the first call**, before the page's own scripts run.
+- **Lint findings** (seven rules), a **State inspector** and **export/import**,
+  all new.
+- **A redesigned panel:** dark and light, keyboard control, accessible labels.
+- **Replay fixes:** a clip or the current path no longer leaks from one frame
+  into another, `Path2D` replays correctly, and a bad `setLineDash` no longer
+  stops the rest of a frame.
+- **Pause, Resume and Reset** now reach the page.
+- **Checks on what a page sends:** the worker validates every message from the
+  page and drops what is malformed.
+- **Faster capture.** On my benchmark page (7,034 mostly numeric commands per
+  frame, Chromium 156, idle machine, medians of 3 × 30 s) a frame takes 4.10 ms
+  with the extension and 3.76 ms without it (+9 %); the worker spends 1.69 ms of
+  CPU per page frame, against 11.8 ms in the first version I measured; the
+  command list draws about 35 rows instead of one per command. This is one
+  load; strings, gradients and images were not measured. The table is in
+  [docs/PERF.md](docs/PERF.md) ("1.1.0 final").
+
+---
+
+## Details
 
 ### Lint rules
 
@@ -59,22 +208,17 @@ pause/resume. The panel follows DevTools' dark or light theme.
 
 ---
 
-## Install and build
+## Build from source
 
-There is no 1.1.0 release download; build it from source. Requires Node 20.19+
-or 22.12+ (`engines` in `package.json`) and Chrome 114+ (`minimum_chrome_version`
-in the manifest).
+Requires Node 20.19+ or 22.12+ (`engines` in `package.json`) and Chrome 114+
+(`minimum_chrome_version` in the manifest).
 
 ```bash
 npm ci
 npm run build
 ```
 
-Then in Chrome: `chrome://extensions` → enable **Developer mode** → **Load
-unpacked** → select the `dist/` folder.
-
-Open [demo/demo.html](demo/demo.html) in a tab, then open Chrome DevTools on
-that tab and switch to the **CanvasLint** panel.
+Then load the `dist/` folder as above (**Load unpacked**).
 
 `npm run dev` runs the three Vite builds in watch mode (`scripts/dev.mjs`;
 works on Windows `cmd.exe` and Git Bash). Reload the unpacked extension after a
@@ -83,12 +227,6 @@ change.
 `npm test` runs the vitest unit tests, then the Playwright e2e suite in
 Playwright's bundled Chromium (one-time `npx playwright install chromium`).
 `npm run bench` is a manual benchmark, not part of CI.
-
-The extension asks for the `storage` permission and `<all_urls>` host access
-(the capture script runs on every page at `document_start`). Capture is on by
-default on every page; history lives in the service worker's memory and is not
-written to disk unless you export it. The panel and popup make no requests to
-other origins (an e2e test fails on any).
 
 ---
 

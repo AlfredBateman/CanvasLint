@@ -15,37 +15,23 @@ test.setTimeout(120_000);
 
 const FRAMES = 24;
 
-/** A 480×320 canvas, 24 frames; frame 9 leaks a save() (L003), every frame sets fillStyle twice (L002) and fills a gradient (a replay warning). */
-function scene(page: Page) {
-  return page.evaluate(async (n) => {
-    const c = document.querySelector('canvas')!;
-    c.width = 480; c.height = 320;
-    const ctx = c.getContext('2d')!;
-    for (let i = 0; i < n; i++) {
-      ctx.clearRect(0, 0, 480, 320);
-      ctx.save();
-      ctx.fillStyle = '#2b6cb0';
-      ctx.fillRect(20, 20, 200, 120);
-      ctx.strokeStyle = '#ffd166';
-      ctx.lineWidth = 4;
-      ctx.strokeRect(20, 20, 200, 120);
-      ctx.beginPath();
-      ctx.arc(60 + i * 14, 220, 28, 0, Math.PI * 2);
-      ctx.fillStyle = '#ef476f';
-      ctx.fillStyle = '#ef476f';
-      ctx.fill();
-      const g = ctx.createLinearGradient(260, 0, 460, 0);
-      g.addColorStop(0, '#06d6a0'); g.addColorStop(1, '#118ab2');
-      ctx.fillStyle = g;
-      ctx.fillRect(260, 20, 200, 80);
-      ctx.font = '16px sans-serif';
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(`frame ${i}`, 30, 50);
-      if (i === 9) ctx.save();
-      ctx.restore();
-      await new Promise(requestAnimationFrame);
-    }
-  }, FRAMES);
+/**
+ * demo/demo.html, unchanged, drawn FRAMES times (its load frame plus one click of its button per frame).
+ * Frame 9 also gets two sloppy lines from here, on the page's own context: a repeated fillStyle (L002) and a leaked save() (L003).
+ */
+async function scene(page: Page) {
+  for (let i = 0; i < FRAMES - 1; i++) {
+    await page.evaluate((sloppy) => {
+      document.getElementById('triggerBtn')!.click();
+      if (sloppy) {
+        const ctx = (document.getElementById('gameCanvas') as HTMLCanvasElement).getContext('2d')!;
+        ctx.fillStyle = '#4CAF50';
+        ctx.fillStyle = '#4CAF50';
+        ctx.save();
+      }
+      return new Promise(requestAnimationFrame);
+    }, i === 8);
+  }
 }
 
 test(`panel states: ${PREFIX}`, async ({ context, baseUrl, openPanel, tabId }, info) => {
@@ -69,7 +55,7 @@ test(`panel states: ${PREFIX}`, async ({ context, baseUrl, openPanel, tabId }, i
     await empty.close();
     await idle.close();
 
-    const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+    const page = await openCanvasPage(context, `${baseUrl}/demo.html`);
     const panel = await open(page);
     await scene(page);
     await expect(panel.locator('.frame-counter__total, .frame-counter__total')).toContainText(String(FRAMES));
