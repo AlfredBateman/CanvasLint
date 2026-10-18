@@ -184,10 +184,14 @@ describe('History push cost', () => {
   }
 
   it('does not grow between 1k and 100k frames (O(1), no copy of the history)', () => {
-    pushTimeAt(1_000); // warm-up for the JIT
-    const small = pushTimeAt(1_000);
-    const large = pushTimeAt(100_000);
-    // A copy per push (the old ring buffer's items.slice()) measured 321x here.
-    expect(large / small).toBeLessThan(3);
+    pushTimeAt(1_000); // warm-up for the JIT, both sizes
+    pushTimeAt(100_000);
+    // Timing on a loaded machine is noisy (ratios of 1.4-2.2 measured, limit 3), so take the best of
+    // up to 5 attempts. A copy per push (the old ring buffer's items.slice()) measured 321x here, in every attempt.
+    let best = Infinity;
+    for (let attempt = 0; attempt < 5 && best >= 3; attempt++) {
+      best = Math.min(best, pushTimeAt(100_000) / pushTimeAt(1_000));
+    }
+    expect(best).toBeLessThan(3);
   });
 });
