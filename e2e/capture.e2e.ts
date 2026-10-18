@@ -261,3 +261,19 @@ test('a tab paused before a navigation stays paused on the new page', async ({ c
   expect((await workerState(page)).recordingStatus).toBe('paused');
   await expect(panel.getByRole('button', { name: 'Start recording' })).toBeVisible();
 });
+
+test('a page outside a secure context can pass objects to the context (refs need no crypto.randomUUID)', async ({ context, workerState }) => {
+  await context.route('http://canvaslint.test/**', (route) => route.fulfill({ contentType: 'text/html', body: '<canvas width="200" height="100"></canvas>' }));
+  const page = await openCanvasPage(context, 'http://canvaslint.test/');
+  expect(await page.evaluate(() => isSecureContext)).toBe(false);
+  const error = await page.evaluate(() => {
+    try {
+      const ctx = document.querySelector('canvas')!.getContext('2d')!;
+      ctx.fillStyle = ctx.createLinearGradient(0, 0, 10, 10);
+      ctx.fill(new Path2D());
+      return null;
+    } catch (e) { return String(e); }
+  });
+  expect(error).toBeNull();
+  await expect.poll(async () => (await workerState(page)).commandCount).toBe(3);
+});

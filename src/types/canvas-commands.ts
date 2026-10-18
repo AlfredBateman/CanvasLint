@@ -53,7 +53,7 @@
  */
 export interface SerializedRef {
   readonly __type: 'SerializedRef';
-  readonly refId: string; // UUID v4
+  readonly refId: string; // unique in the page load
   readonly originalType: string; // e.g. "CanvasGradient" | "ImageData"
   readonly data?: string; // e.g. image.src so DevTools can load the asset; the worker keeps it once per refId
 }

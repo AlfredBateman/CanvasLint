@@ -109,6 +109,9 @@ function getCanvasId(canvas: AnyCanvas): number {
 
 /** object → its ref id and the data that id was issued for. */
 const refRegistry = new WeakMap<object, { refId: string; data: string | undefined }>();
+/** Ref ids: unique in this page load. Not crypto.randomUUID(): it only exists in a secure context, and a throw here would reach the page. */
+const REF_PREFIX = Math.random().toString(36).slice(2, 10);
+let nextRef = 0;
 
 function getSerializedRef(obj: object): SerializedRef {
   const originalType = Object.prototype.toString.call(obj).slice(8, -1);
@@ -125,7 +128,7 @@ function getSerializedRef(obj: object): SerializedRef {
   // The worker keeps one data per refId, so an image whose src changed gets a new id.
   let entry = refRegistry.get(obj);
   if (!entry || entry.data !== data) {
-    entry = { refId: crypto.randomUUID(), data };
+    entry = { refId: `${REF_PREFIX}-${nextRef++}`, data };
     refRegistry.set(obj, entry);
   }
 
@@ -270,7 +273,7 @@ for (const proto of PROTOS) {
         // ❗ Execute original FIRST — always — even if capture is off.
         //    We never sacrifice correctness of the host page.
         const result = original.apply(this, args);
-        if (isCapturing) record(this, id, args);
+        if (isCapturing) try { record(this, id, args); } catch { /* a capture bug must never reach the page */ }
         return result;
       };
     } else if (descriptor.set) {
@@ -283,7 +286,7 @@ for (const proto of PROTOS) {
           originalSet.call(this, val);
           if (!isCapturing) return;
           ONE[0] = val;
-          record(this, id, ONE);
+          try { record(this, id, ONE); } catch { /* as above */ }
           ONE[0] = undefined;
         },
       });
