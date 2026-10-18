@@ -13,11 +13,21 @@
 
 import { useRef, useEffect, useState } from 'react';
 import { usePanelStore, selectActions } from '../usePanelStore';
-import { createReplayer } from '../replayEngine';
+import { createReplayer, onImageLoaded } from '../replayEngine';
 
 export function ReplayCanvas() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [replay]  = useState(createReplayer);
+  const [replay, setReplay] = useState(createReplayer);
+
+  // A draw skipped for an image that was still loading is only redone by a full replay: a new replayer is one.
+  useEffect(() => {
+    let raf = 0;
+    const off = onImageLoaded(() => {
+      cancelAnimationFrame(raf); // a page of sprites loads many images: one replay per animation frame
+      raf = requestAnimationFrame(() => setReplay(() => createReplayer()));
+    });
+    return () => { off(); cancelAnimationFrame(raf); };
+  }, []);
 
   const loaded        = usePanelStore((s) => s.frame);
   const commandCursor = usePanelStore((s) => s.commandCursor);

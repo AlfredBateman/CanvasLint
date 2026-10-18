@@ -66,6 +66,13 @@ export interface ReplayIssue {
 
 /** URL → loaded HTMLImageElement (or null while loading) */
 const imageCache = new Map<string, HTMLImageElement | null>();
+const loadListeners = new Set<() => void>();
+
+/** Calls `cb` whenever an image finishes loading: a replay that skipped it must run again from the start. */
+export function onImageLoaded(cb: () => void): () => void {
+  loadListeners.add(cb);
+  return () => { loadListeners.delete(cb); };
+}
 
 function loadImage(url: string): HTMLImageElement | null {
   if (imageCache.has(url)) return imageCache.get(url) ?? null;
@@ -73,7 +80,7 @@ function loadImage(url: string): HTMLImageElement | null {
   // Start loading; return null for this replay pass
   imageCache.set(url, null);
   const img = new Image();
-  img.onload  = () => imageCache.set(url, img);
+  img.onload  = () => { imageCache.set(url, img); loadListeners.forEach((cb) => cb()); };
   img.onerror = () => imageCache.delete(url); // retry next replay
   img.crossOrigin = 'anonymous';
   img.src = url;
