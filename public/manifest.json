@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CanvasLint",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A visual step-by-step debugger for HTML5 Canvas 2D rendering.",
   "minimum_chrome_version": "114",
 

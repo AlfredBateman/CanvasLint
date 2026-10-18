@@ -42,9 +42,6 @@
 
 // ─── Supporting primitives ─────────────────────────────────────────────────
 
-/** Monotonic DOMHighResTimeStamp from performance.now() at capture time. */
-export type Timestamp = number;
-
 /**
  * Opaque reference token for non-serialisable objects (CanvasGradient,
  * CanvasPattern, Path2D, ImageData, HTMLImageElement, etc.).
@@ -62,11 +59,6 @@ export interface SerializedRef {
 }
 
 export type SerializedStyle = string | SerializedRef; // color string or gradient/pattern ref
-
-/** Subset of the DOMMatrix values needed for transform snapshots. */
-export interface SerializedDOMMatrix {
-  a: number; b: number; c: number; d: number; e: number; f: number;
-}
 
 // ─── Command base ──────────────────────────────────────────────────────────
 
@@ -215,9 +207,6 @@ export type CanvasCommand =
   | TransformCommand_
   | SetLineDashCommand
   | SetterCommand;
-
-/** Extract the method string literal type from a command variant. */
-export type CanvasCommandMethod = CanvasCommand['method'];
 
 /** Methods that read without changing the context or its pixels: recorded (for lint), skipped by replay. */
 export const READ_ONLY_METHODS: ReadonlySet<string> = new Set([

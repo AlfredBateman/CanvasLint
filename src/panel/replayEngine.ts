@@ -87,11 +87,6 @@ function loadImage(url: string): HTMLImageElement | null {
   return null;
 }
 
-/** Clear the image cache — call on Hard Reset. */
-export function clearImageCache(): void {
-  imageCache.clear();
-}
-
 // ─── Ref resolution ──────────────────────────────────────────────────────────
 
 /**
@@ -239,15 +234,9 @@ function executeCommand(
       break;
     }
 
-    case 'stroke': {
-      const [first] = cmd.args as any[];
-      if (first && typeof first === 'object' && '__type' in first) {
-        ctx.stroke();
-      } else {
-        ctx.stroke();
-      }
+    case 'stroke':
+      ctx.stroke();
       break;
-    }
 
     // ── drawImage (three arities) ────────────────────────────────────────
     case 'drawImage:3': {

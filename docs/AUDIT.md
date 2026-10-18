@@ -1,3 +1,5 @@
+> **History, not status.** This is the pre-1.1 audit as written on 2026-09-27, against a tree with zero commits. Nothing below is updated. The current state of every blocker, should-fix and optional item is in [LEDGER.md](LEDGER.md), checked against the code.
+
 # CanvasLint pre-publication audit
 
 Audit date: 2026-09-27. Scope: working tree at `D:\College\Projects\CanvasLint` (git branch `master`, **zero commits**).
