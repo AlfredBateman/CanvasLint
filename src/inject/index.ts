@@ -342,7 +342,3 @@ for (const proto of PROTOS) {
     }
   }
 }
-
-// ─── Init ────────────────────────────────────────────────────────────────────
-
-console.debug('[CanvasLint:Inject] 2D context proxy active — rAF batching enabled.');
