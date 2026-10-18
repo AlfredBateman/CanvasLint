@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { History, approxBytes } from './history';
-import { ARGC_SPAN, METHOD_SPAN, type CommandBatch } from '../types/batch';
+import { ARGC_SPAN, METHOD_SPAN, checkBatch, type CheckedBatch, type CommandBatch } from '../types/batch';
 import type { SerializedRef } from '../types/canvas-commands';
 
 type Call = readonly [canvasId: number, method: string, args: readonly unknown[]];
@@ -8,7 +8,7 @@ type Call = readonly [canvasId: number, method: string, args: readonly unknown[]
 const METHODS = ['fillRect', 'drawImage', 'set:fillStyle'];
 
 /** One batch, encoded as the inject script does (src/types/batch.ts). */
-function batch(seq: number, calls: Call[]): CommandBatch {
+function raw(seq: number, calls: Call[]): CommandBatch {
   const nums: number[] = [];
   const other: unknown[] = [];
   let canvas = -1;
@@ -21,6 +21,10 @@ function batch(seq: number, calls: Call[]): CommandBatch {
   }
   return { frame: seq, time: 1, methods: METHODS, nums, other };
 }
+
+/** As the worker pushes it: checked and split by canvas. */
+const check = (b: CommandBatch): CheckedBatch => checkBatch(b, new Set(b.methods))!;
+const batch = (seq: number, calls: Call[]): CheckedBatch => check(raw(seq, calls));
 
 const fillRect = (canvasId = 0, x = 0): Call => [canvasId, 'fillRect', [x, 0, 1, 1]];
 
@@ -40,6 +44,15 @@ function fill(h: History, frames: number, perFrame = 1, firstSeq = 0): void {
 }
 
 describe('History frames', () => {
+  it('decodes each batch with its own method list (another list cannot relabel stored frames)', () => {
+    const h = new History();
+    h.push(batch(0, [fillRect()]));
+    h.push(check({ ...raw(0, [fillRect()]), methods: ['set:fillStyle'] })); // same frame, header 0 now means set:fillStyle
+    h.push(batch(1, [fillRect()]));
+    expect(h.getFrame(0, 0)!.frame.commands.map((c) => c.method)).toEqual(['fillRect', 'set:fillStyle']);
+    expect(h.getFrame(0, 1)!.frame.commands.map((c) => c.method)).toEqual(['fillRect']);
+  });
+
   it('joins one flush into one frame per canvas, with consecutive per-canvas ids', () => {
     const h = new History();
     h.push(batch(0, [fillRect(0), fillRect(1), fillRect(0)])); // one batch, two canvases
@@ -75,8 +88,8 @@ describe('History frames', () => {
 
   it('keeps a single-canvas batch as the arrays it arrived in (no copy on push)', () => {
     const h = new History();
-    const b = batch(0, [fillRect(0, 5)]);
-    h.push(b);
+    const b = raw(0, [fillRect(0, 5)]);
+    h.push(check(b));
     b.nums[2] = 42; // the stored command's first argument
     expect(h.getFrame(0, 0)!.frame.commands[0]).toEqual({ method: 'fillRect', args: [42, 0, 1, 1] });
   });

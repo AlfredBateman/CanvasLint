@@ -277,3 +277,46 @@ test('a page outside a secure context can pass objects to the context (refs need
   expect(error).toBeNull();
   await expect.poll(async () => (await workerState(page)).commandCount).toBe(3);
 });
+
+test('S5: forged page messages are dropped and counted; worker and panel keep working', async ({ context, baseUrl, workerState, openPanel, tabId }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  const panel = await openPanel(await tabId(page));
+  await draw(page, 1);
+  await expect(panel.locator('.command-item')).toHaveCount(1);
+
+  await page.evaluate(() => {
+    const H = (method: number, argc: number, mask: number) => method + 4096 * (argc + 32 * mask); // src/types/batch.ts
+    const forge = (frame: number, methods: string[], nums: unknown[], other: unknown[]) =>
+      postMessage({ __canvasLint: true, type: 'CANVAS_COMMAND_BATCH', payload: { frame, time: 0, methods, nums, other } }, '*');
+    forge(900, ['totallyFake'], [-1, H(0, 0, 0)], []);                                    // unknown method
+    forge(901, ['setLineDash'], [-1, H(0, 1, 0)], [new Array(100_000).fill(1)]);          // huge argument
+    forge(902, ['fillRect'], new Array(200_000).fill(-1), []);                            // huge batch
+    forge(903, ['set:font'], [-1, H(0, 1, 0)], [{ evil: { nested: 1 } }]);                // non-string font
+    forge(904, ['set:fillStyle', 'fillRect'], [-1, H(0, 1, 0)], ['#f00']);                // another method list: must not relabel frame 0
+    postMessage({ __canvasLint: true, type: 'CANVAS_META', payload: { canvasId: 7, kind: 'HTMLCanvasElement', width: 1e9, height: 1e9,
+      clientWidth: null, clientHeight: null, devicePixelRatio: 1, contextAttributes: null } }, '*');
+    forge(905, ['drawImage'], [-1, H(0, 3, 0b110), 0, 0],                                 // file:// image: kept, not loaded
+      [{ __type: 'SerializedRef', refId: 'evil', originalType: 'HTMLImageElement', data: 'file:///C:/Windows/win.ini' }]);
+  });
+
+  // The newest frame is the file:// drawImage: replayed as a warning, nothing loaded.
+  await expect(panel.locator('.command-item')).toHaveCount(1);
+  await panel.locator('.canvas-foot__issues summary').click();
+  await expect(panel.locator('.canvas-foot__list li')).toHaveText([/Image not loaded: only http\(s\) and data:image URLs are \(file:/]);
+
+  const s = await workerState(page);
+  expect(s.dropped).toBe(5); // totallyFake, the huge dash list, the huge batch, the object font, the canvas description
+  expect(s.canvases.map((c) => c.canvasId)).toEqual([0]);
+  expect(s.frames.map((f) => f.commands.map((c) => c.method))).toEqual([['fillRect'], ['set:fillStyle'], ['drawImage:3']]);
+
+  // A flood: past 1,000 batches a second the rest are dropped.
+  await page.evaluate(() => {
+    for (let i = 0; i < 5000; i++) postMessage({ __canvasLint: true, type: 'CANVAS_COMMAND_BATCH', payload: { frame: 2000, time: 0, methods: ['fillRect'], nums: [-1, 4096 * 4 + 4096 * 32 * 15, 0, 0, 1, 1], other: [] } }, '*');
+  });
+  await expect.poll(async () => (await workerState(page)).dropped).toBeGreaterThan(5);
+
+  // Still alive: a real draw shows up in the panel (in the next second: this one's rate is used up).
+  await page.waitForTimeout(1100);
+  await draw(page, 2);
+  await expect(panel.locator('.command-item')).toHaveCount(2);
+});

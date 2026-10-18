@@ -20,6 +20,8 @@ export interface WorkerState {
   bufferHasWrapped: boolean;
   recordingStatus: string;
   interrupted: boolean;
+  /** Invalid commands and rejected batches/canvas descriptions the worker dropped for this tab (S5). */
+  dropped: number;
   canvases: Record<string, unknown>[];
   /** Every frame, canvas by canvas, oldest first (LIST_CANVASES, LIST_FRAMES, one GET_FRAME each). */
   frames: { id: number; canvasId: number; commands: { method: string }[] }[];

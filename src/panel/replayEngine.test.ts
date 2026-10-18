@@ -93,6 +93,23 @@ describe('createReplayer', () => {
     expect([skipped, calls.drawImage]).toEqual([3, undefined]);
   });
 
+  it('loads only http(s) and data:image sources, and a bad command does not stop the replay', () => {
+    const { ctx, calls } = fakeContext();
+    const replay = createReplayer();
+    const ref = (refId: string, originalType: string) => ({ __type: 'SerializedRef' as const, refId, originalType });
+    const commands: CanvasCommand[] = [
+      { method: 'drawImage:3', args: [ref('file', 'HTMLImageElement'), 0, 0] },
+      { method: 'fill', args: [ref('path', 'Path2D')] },
+      ...rects(1),
+    ];
+    const r = replay(ctx, commands, 2, { file: 'file:///C:/Windows/win.ini', path: '{not json' });
+    expect(r.issues.map((i) => [i.atIndex, i.message.slice(0, 30)])).toEqual([
+      [0, 'Image not loaded: only http(s)'],
+      [1, 'fill threw during replay and w'],
+    ]);
+    expect([r.executed, r.skipped, calls.fillRect]).toEqual([1, 2, 1]);
+  });
+
   it('keeps the warnings of the commands already run', () => {
     const { ctx } = fakeContext();
     const replay = createReplayer();

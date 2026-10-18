@@ -232,6 +232,8 @@ export interface WorkerSnapshotMessage {
     recordingStatus:  RecordingStatus;
     /** The worker was restarted (e.g. idle-killed) and lost this tab's earlier history. Cleared by reset or navigation. */
     interrupted:      boolean;
+    /** Invalid commands and rejected batches or canvas descriptions from this page, dropped by the worker (S5). */
+    dropped:          number;
   };
 }
 

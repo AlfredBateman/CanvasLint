@@ -167,7 +167,8 @@ export function commandError(c: unknown): string | null {
   return c.args.length <= 24 && c.args.every((v) => v === null || KINDS.any(v)) ? null : `${method}: invalid arguments`;
 }
 
-function metaOf(v: unknown): CanvasMeta {
+/** Checks a canvas description (also the worker's check of a live CANVAS_META). Throws RecordingError. */
+export function metaOf(v: unknown): CanvasMeta {
   const bad = (why: string) => new RecordingError(`Invalid canvas description in the recording: ${why}.`);
   if (!isObj(v)) throw bad('missing');
   if (!isInt(v.canvasId, 0, 2 ** 31)) throw bad('canvasId');

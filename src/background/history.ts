@@ -22,7 +22,7 @@
 
 import type { SerializedRef } from '../types/canvas-commands';
 import type { Frame } from '../types/messages';
-import { decode, splitByCanvas, type Chunk, type CommandBatch } from '../types/batch';
+import { decode, type CheckedBatch, type Chunk } from '../types/batch';
 
 export const MAX_FRAMES = 10_000;
 export const MAX_BYTES  = 32 * 1024 * 1024;
@@ -52,8 +52,11 @@ export class Queue<T> {
   }
 }
 
+/** A chunk and the method names its headers index (each batch sends its own list). */
+type StoredChunk = Chunk & { readonly methods: readonly string[] };
+
 interface StoredFrame extends Omit<Frame, 'commands'> {
-  readonly chunks: Chunk[];
+  readonly chunks: StoredChunk[];
   /** The inject script's flush number: batches with the same number belong to one frame. */
   readonly seq: number;
   /** This frame's chunks plus the refs it interned first; only used for the per-frame cap. */
@@ -99,16 +102,20 @@ export class History {
 
   get frameCount(): number { return this.order.length; }
 
-  /** method index → name of the page being recorded (sent with every batch; static per page). */
-  private methods: string[] = [];
+  /** The last batch's method names. The inject script sends the same list with every batch, so chunks share one array. */
+  private methods: readonly string[] = [];
 
-  /** Adds a batch: each canvas's part goes to that canvas's frame for flush `batch.frame`. */
-  push(batch: CommandBatch): void {
-    this.methods = batch.methods;
-    for (const [canvasId, chunk] of splitByCanvas(batch)) this.pushChunk(batch.frame, batch.time, canvasId, chunk);
+  /**
+   * Adds a checked batch: each canvas's part goes to that canvas's frame for flush `batch.frame`.
+   * Each chunk keeps its own method list, so a batch with another list (forged by the page) can't relabel stored frames.
+   */
+  push(batch: CheckedBatch): void {
+    const m = batch.methods;
+    if (m.length !== this.methods.length || m.some((name, i) => name !== this.methods[i])) this.methods = m;
+    for (const [canvasId, chunk] of batch.chunks) this.pushChunk(batch.frame, batch.time, canvasId, { ...chunk, methods: this.methods });
   }
 
-  private pushChunk(seq: number, timestamp: number, canvasId: number, chunk: Chunk): void {
+  private pushChunk(seq: number, timestamp: number, canvasId: number, chunk: StoredChunk): void {
     let canvas = this.canvases.get(canvasId);
     if (!canvas) this.canvases.set(canvasId, canvas = { frames: new Queue(), nextId: 0 });
 
@@ -198,7 +205,7 @@ export class History {
       }
     }
     const { id, timestamp, truncated } = stored;
-    const commands = decode(stored.chunks, this.methods);
+    const commands = stored.chunks.flatMap((chunk) => decode([chunk], chunk.methods));
     return { frame: { id, canvasId, timestamp, commands, ...(truncated && { truncated }) }, assets };
   }
 }

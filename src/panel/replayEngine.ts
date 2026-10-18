@@ -105,6 +105,11 @@ function resolveRef(
   // Images/videos: the src URL captured at intercept time
   const data = assets[ref.refId];
   if (data && (ref.originalType === 'HTMLImageElement' || ref.originalType === 'HTMLVideoElement')) {
+    // The URL comes from the page (or a forged message): load only web and inline images, never file:, chrome-extension:, …
+    if (!/^(https?:|data:image\/)/i.test(data)) {
+      issues.push({ kind: 'unresolved-ref', message: `Image not loaded: only http(s) and data:image URLs are (${data.slice(0, 40)})`, atIndex: cmdIndex });
+      return null;
+    }
     const img = loadImage(data);
     if (!img) {
       issues.push({
