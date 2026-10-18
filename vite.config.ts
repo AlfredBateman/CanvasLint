@@ -11,7 +11,7 @@ export default defineConfig(({ mode }) => ({
   plugins: [react()],
 
   // Files in public/ are copied to dist/ as-is (no hashing)
-  // We keep manifest.json and icons here so they land in dist/ verbatim.
+  // We keep manifest.json, icons and the static popup (public/popup/index.html) here so they land in dist/ verbatim.
   publicDir: 'public',
 
   resolve: {
@@ -30,7 +30,6 @@ export default defineConfig(({ mode }) => ({
        * Extension entry points:
        *  - devtools/index.html  → DevTools bootstrap page
        *  - panel/index.html     → React DevTools panel
-       *  - popup/index.html     → Browser action popup
        *  - background/index.ts  → MV3 service worker
        *  - content/index.ts     → Injected content script
        *  - inject/index.ts      → MAIN world proxy script
@@ -38,7 +37,6 @@ export default defineConfig(({ mode }) => ({
       input: {
         devtools:   resolve(__dirname, 'devtools/index.html'),
         panel:      resolve(__dirname, 'panel/index.html'),
-        popup:      resolve(__dirname, 'popup/index.html'),
         background: resolve(__dirname, 'src/background/index.ts'),
       },
 
