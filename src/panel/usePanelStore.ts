@@ -27,6 +27,7 @@ import type { Finding } from '../lint';
 import type { StateSnapshot } from './contextState';
 import type { ConnectionStatus, RecordingStatus, ReplayWarning } from '../types/app-state';
 import type { CanvasMeta, Requests } from '../types/messages';
+import { OFFLINE_ID } from './offline';
 
 export type LoadedFrame = NonNullable<Requests['GET_FRAME']['res']>;
 export type FrameRange  = NonNullable<Requests['LIST_FRAMES']['res']>;
@@ -68,6 +69,11 @@ export interface UISlice {
   inspected:     { index: number; state: StateSnapshot; prev: StateSnapshot | null } | null;
 }
 
+/** The imported recording, if any (its data is in ./offline.ts). Not reset by hardReset: Reset is for live capture. */
+export interface OfflineSlice {
+  offline: { name: string; droppedAssets: number } | null;
+}
+
 // ─── Actions ─────────────────────────────────────────────────────────────────
 
 export interface PanelActions {
@@ -88,6 +94,8 @@ export interface PanelActions {
   /** Also selects the first canvas when none is selected. */
   setCanvases:      (canvases: CanvasMeta[]) => void;
   selectCanvas:     (canvasId: number) => void;
+  /** Shows the imported recording's canvas, or (null) goes back to the live canvases. */
+  setOffline:       (offline: OfflineSlice['offline']) => void;
   setFrameRange:    (range: FrameRange | null) => void;
   setFrameCursor:   (frameId: number | null) => void;
   setFrame:         (frame: LoadedFrame | null) => void;
@@ -100,7 +108,7 @@ export interface PanelActions {
   hardReset: () => void;
 }
 
-export type PanelStore = ConnectionSlice & CaptureSlice & UISlice & {
+export type PanelStore = ConnectionSlice & CaptureSlice & UISlice & OfflineSlice & {
   actions: PanelActions;
 };
 
@@ -128,11 +136,15 @@ const INITIAL_UI: UISlice = {
   inspected:     null,
 };
 
+/** What changing the selected canvas clears. */
+const NO_FRAME = (): Partial<UISlice> => ({ frameRange: null, frameCursor: null, frame: null, commandCursor: null, findings: [], lintedFrames: {}, inspected: null });
+
 // ─── Store ────────────────────────────────────────────────────────────────────
 
 export const usePanelStore = create<PanelStore>()((set) => ({
   status:       'connecting',
   errorMessage: null,
+  offline:      null,
   ...INITIAL_CAPTURE,
   ...INITIAL_UI,
 
@@ -151,7 +163,9 @@ export const usePanelStore = create<PanelStore>()((set) => ({
       canvases: JSON.stringify(canvases) === JSON.stringify(s.canvases) ? s.canvases : canvases,
       canvasId: s.canvasId ?? canvases[0]?.canvasId ?? null,
     })),
-    selectCanvas: (canvasId) => set({ canvasId, frameRange: null, frameCursor: null, frame: null, commandCursor: null, findings: [], lintedFrames: {}, inspected: null }),
+    selectCanvas: (canvasId) => set({ canvasId, ...NO_FRAME() }),
+    // canvasId null: the next canvas list selects the first live canvas.
+    setOffline:   (offline) => set({ offline, canvasId: offline ? OFFLINE_ID : null, ...NO_FRAME() }),
     setFrameRange:    (frameRange) => set({ frameRange }),
     setFrameCursor:   (frameCursor) => set({ frameCursor, commandCursor: null }),
     setFrame:         (frame) => set({ frame }),

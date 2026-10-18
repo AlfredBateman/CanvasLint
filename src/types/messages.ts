@@ -175,6 +175,8 @@ export interface Requests {
   LIST_FRAMES:   { req: { tabId: number; canvasId: number }; res: { firstId: number; lastId: number } | null };
   /** `assets`: refId → data (e.g. an image src) for the refs in this frame. Null once the frame is evicted. */
   GET_FRAME:     { req: { tabId: number; canvasId: number; frameId: number }; res: { frame: Frame; assets: Record<string, string> } | null };
+  /** Every frame of a canvas still in the history, with `assets` merged once (for export). Null when it has none. */
+  GET_RECORDING: { req: { tabId: number; canvasId: number }; res: { frames: Frame[]; assets: Record<string, string> } | null };
 }
 
 export type RequestMessage = {

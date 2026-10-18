@@ -165,6 +165,7 @@ button { font: inherit; color: inherit; }
 
 /* ─── Worker-restart notice ──────────────────────────────────────────────── */
 .notice { padding: 6px 12px; background: var(--bg); color: var(--red); line-height: 1.55; }
+.notice--offline { color: var(--fg); border-left: 4px solid var(--red); }
 
 /* ─── Main content (2 columns) ───────────────────────────────────────────── */
 .panel-main {

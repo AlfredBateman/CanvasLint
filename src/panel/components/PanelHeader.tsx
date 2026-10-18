@@ -1,6 +1,7 @@
 // Using React 18 JSX transform
 import type { ConnectionStatus } from '../../types/app-state';
 import { usePanelStore, selectActions } from '../usePanelStore';
+import { OFFLINE_ID } from '../offline';
 
 interface PanelHeaderProps {
   warningCount:      number;
@@ -9,6 +10,10 @@ interface PanelHeaderProps {
   onHardReset:       () => void;
   connectionStatus:  ConnectionStatus;
   bufferHasWrapped:  boolean;
+  /** Export the selected live canvas (disabled when there is nothing to export). */
+  onExport:          () => void;
+  canExport:         boolean;
+  onImport:          (file: File) => void;
 }
 
 const CONNECTION_LABEL: Record<ConnectionStatus, string> = {
@@ -25,8 +30,12 @@ export function PanelHeader({
   onHardReset,
   connectionStatus,
   bufferHasWrapped,
+  onExport,
+  canExport,
+  onImport,
 }: PanelHeaderProps) {
   const isConnected = connectionStatus === 'connected';
+  const offline = usePanelStore((s) => s.offline);
   const canvases = usePanelStore((s) => s.canvases);
   const canvasId = usePanelStore((s) => s.canvasId);
   const findingCount = usePanelStore((s) => s.findings.length);
@@ -53,7 +62,9 @@ export function PanelHeader({
           >
             {canvases.map((c) => (
               <option key={c.canvasId} value={c.canvasId}>
-                #{c.canvasId} · {c.width}×{c.height} · {c.kind === 'OffscreenCanvas' ? 'offscreen 2d' : '2d'}
+                {c.canvasId === OFFLINE_ID
+                  ? `offline · ${offline?.name ?? 'file'} · ${c.width}×${c.height}`
+                  : `#${c.canvasId} · ${c.width}×${c.height} · ${c.kind === 'OffscreenCanvas' ? 'offscreen 2d' : '2d'}`}
               </option>
             ))}
           </select>
@@ -71,6 +82,23 @@ export function PanelHeader({
       </div>
 
       <div className="panel-header__actions">
+        <button className="btn" onClick={onExport} disabled={!canExport} title="Save the selected canvas's frames as a .json.gz file">
+          Export
+        </button>
+        <label className="btn" title="Open a recording file (offline)">
+          Import
+          <input
+            type="file"
+            hidden
+            aria-label="Import recording"
+            accept=".gz,.json,application/gzip,application/json"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = ''; // picking the same file again must fire onChange
+              if (file) onImport(file);
+            }}
+          />
+        </label>
         <button
           className={`btn${recording ? '' : ' btn--rec'}`}
           onClick={onToggleRecording}

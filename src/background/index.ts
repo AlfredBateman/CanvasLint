@@ -126,6 +126,7 @@ function answer(msg: RequestMessage): unknown {
     case 'LIST_CANVASES': return canvases.get(tabId) ?? [];
     case 'LIST_FRAMES':   return histories.get(tabId)?.listFrames(msg.payload.canvasId) ?? null;
     case 'GET_FRAME':     return histories.get(tabId)?.getFrame(msg.payload.canvasId, msg.payload.frameId) ?? null;
+    case 'GET_RECORDING': return histories.get(tabId)?.getRecording(msg.payload.canvasId) ?? null;
   }
 }
 
@@ -217,6 +218,7 @@ chrome.runtime.onConnect.addListener((port) => {
         case 'LIST_CANVASES':
         case 'LIST_FRAMES':
         case 'GET_FRAME':
+        case 'GET_RECORDING':
           post(port, { type: 'REPLY', id: message.id, payload: answer(message) });
           break;
 

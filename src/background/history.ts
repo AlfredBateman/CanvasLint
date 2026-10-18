@@ -171,6 +171,19 @@ export class History {
     return { firstId: frames.at(0)!.id, lastId: frames.at(frames.length - 1)!.id };
   }
 
+  getRecording(canvasId: number): { frames: Frame[]; assets: Record<string, string> } | null {
+    const range = this.listFrames(canvasId);
+    if (!range) return null;
+    const frames: Frame[] = [];
+    const assets: Record<string, string> = {};
+    for (let id = range.firstId; id <= range.lastId; id++) {
+      const got = this.getFrame(canvasId, id)!;
+      frames.push(got.frame);
+      Object.assign(assets, got.assets);
+    }
+    return { frames, assets };
+  }
+
   getFrame(canvasId: number, frameId: number): { frame: Frame; assets: Record<string, string> } | null {
     const frames = this.canvases.get(canvasId)?.frames;
     const first = frames?.at(0);
