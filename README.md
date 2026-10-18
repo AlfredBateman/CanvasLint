@@ -159,8 +159,11 @@ is in [docs/DECISIONS.md](docs/DECISIONS.md) "Interception coverage".
   per animation frame as one number array plus one array for other arguments.
   The worker decodes a frame only when the panel asks for it.
 - **Long-lived ports instead of one-shot `sendMessage`.** The relay and the
-  DevTools connection are high-frequency and bidirectional. Both sides
-  reconnect with the same exponential back-off (`src/types/backoff.ts`).
+  DevTools connection are high-frequency and bidirectional. Only the panel
+  reconnects with an exponential back-off (`src/types/backoff.ts`). The
+  content script has no reconnect loop, so a page that stopped drawing does
+  not keep waking the worker: it re-dials on its next batch, or when the
+  worker asks it to because a panel opened on its tab.
 - **Performance.** I measured before changing anything and kept only what the
   numbers supported; the table of what each change did, and what I tried and
   dropped, is in [docs/PERF.md](docs/PERF.md). Headline, from that file (one
