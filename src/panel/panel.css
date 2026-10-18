@@ -42,7 +42,7 @@
   /* text */
   --fg:    #ecebe8;
   --fg-2:  #b4b3b0;
-  --muted: #8d8c8a;
+  --muted: #9a9996;
 
   /* semantic */
   --accent:  #5cc8ea;
@@ -106,7 +106,9 @@ ul { list-style: none; }
 
 /* One focus ring for every control. */
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.command-item:focus-visible, .finding__body:focus-visible, .pane__tab:focus-visible { outline-offset: -2px; }
+.command-list:focus-visible, .finding__body:focus-visible, .pane__tab:focus-visible { outline-offset: -2px; }
+
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .label {
   text-transform: uppercase;
@@ -372,8 +374,14 @@ ul { list-style: none; }
   clip-path: polygon(50% 0, 100% 100%, 0 100%);
   left: calc(var(--thumb) / 2 + var(--f, 0) * (100% - var(--thumb)));
 }
+/* Shape tells severity too: triangle = error, diamond = warning, square = info */
 .timeline-mark--error   { background: var(--error); }
-.timeline-mark--warning { background: var(--warning); }
+.timeline-mark--warning { background: var(--warning); clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+.timeline-mark--info    { clip-path: none; width: 6px; margin-left: -3px; }
+
+/* Keyboard shortcut hint */
+.shortcuts { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-5); padding: var(--s-2) var(--s-4); background: var(--bg); color: var(--muted); }
+.shortcuts kbd { display: inline-block; min-width: 16px; margin-right: var(--s-1); padding: 0 var(--s-2); border: 1px solid var(--line-strong); border-bottom-width: 2px; color: var(--fg-2); font: inherit; letter-spacing: 0; text-align: center; text-transform: none; }
 
 /* ─── Main: three panes, two splitters ───────────────────────────────────── */
 .panel-main {
@@ -477,7 +485,7 @@ ul { list-style: none; }
   background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
-.findings__group span { color: var(--muted); font-weight: 400; }
+.findings__group span:last-child { color: var(--muted); font-weight: 400; }
 .findings__group--error   { color: var(--error); }
 .findings__group--warning { color: var(--warning); }
 
@@ -500,6 +508,7 @@ ul { list-style: none; }
 .finding__body[aria-current='true'] { background: var(--sel); }
 .finding__body:disabled { cursor: default; }
 .finding__rule  { font-weight: 700; }
+.finding__icon  { color: var(--sev, var(--muted)); }
 .finding__msg   { color: var(--fg-2); line-height: 1.5; }
 .finding__where { color: var(--muted); font-size: var(--fs-xs); }
 .finding__docs  { padding: var(--s-3) var(--s-4) var(--s-3) 0; color: var(--muted); font-size: var(--fs-xs); text-decoration: underline; text-underline-offset: 2px; }

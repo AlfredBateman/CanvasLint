@@ -64,15 +64,13 @@ export function PanelHeader({
     <header className="panel-header">
       <div className="panel-header__group">
         <img className="panel-header__logo" src="/assets/icon16.png" alt="" />
-        <span className="panel-header__title">CanvasLint</span>
-        <span
-          className={`pill label${CONNECTION_TONE[connectionStatus]}`}
-          aria-live="polite"
-          aria-label={`Connection status: ${connectionStatus}`}
-        >
-          {CONNECTION_LABEL[connectionStatus]}
+        <h1 className="panel-header__title">CanvasLint</h1>
+        <span className={`pill label${CONNECTION_TONE[connectionStatus]}`} role="status">
+          <span className="sr-only">Connection: </span>{CONNECTION_LABEL[connectionStatus]}
         </span>
-        <span className={`pill label${pill.tone}`} aria-label={`Recording status: ${recordingStatus}`}>{pill.label}</span>
+        <span className={`pill label${pill.tone}`} role="status">
+          <span className="sr-only">Recording: </span>{pill.label}
+        </span>
       </div>
 
       <div className="panel-header__group">
@@ -143,6 +141,7 @@ export function PanelHeader({
             onClick={onToggleRecording}
             disabled={!isConnected}
             aria-label={recording ? 'Pause recording' : 'Start recording'}
+            aria-keyshortcuts="Space"
             title={notConnected ?? (recording ? 'Pause recording' : 'Start recording')}
           >
             {recording ? '■ Pause' : '● Rec'}

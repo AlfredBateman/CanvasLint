@@ -13,8 +13,9 @@
  * position rides on it. FrameCounter (shown in the header) reads the same state.
  *
  * ── Keyboard support ──────────────────────────────────────────────────────────
- * Arrow keys nudge by 1 frame. Shift+Arrow nudges by 10.
- * Home/End jump to the oldest frame / back to live.
+ * Panel-wide, in useShortcuts.ts (also while a slider has focus): ←/→ one command,
+ * Shift+←/→ one frame, Home/End oldest frame / live. Up/Down, Page keys and the
+ * command slider's own Home/End stay native.
  *
  * ── Performance ───────────────────────────────────────────────────────────────
  * onChange fires on every pixel of drag; the latest value is committed once
@@ -62,7 +63,7 @@ export function FrameCounter() {
   const mode = offline ? 'offline' : cursor === null ? 'live' : 'replay';
 
   return (
-    <div className="frame-counter" role="group" aria-label="Frame position" aria-live="polite" aria-atomic="true">
+    <div className="frame-counter" role="group" aria-label="Frame position">
       <span className={`frame-counter__mode frame-counter__mode--${mode} label`}>{offline ? 'file' : mode}</span>
       <output className={`frame-counter__step${count > 0 ? '' : ' frame-counter__step--idle'}`}>{pad(position)}</output>
       <span className="frame-counter__total">/ {pad(count)} frm</span>
@@ -100,17 +101,10 @@ export function TimelineSlider() {
     scheduleFrame(Number(e.target.value));
   }, [scheduleFrame]);
 
-  const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
-    const step = e.shiftKey ? 10 : 1;
-    if (e.key === 'ArrowLeft'  || e.key === 'ArrowDown') { e.preventDefault(); move(value - step); }
-    else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { e.preventDefault(); move(value + step); }
-    else if (e.key === 'Home') { e.preventDefault(); move(first); }
-    else if (e.key === 'End')  { e.preventDefault(); move(last); }
-  }, [value, first, last, move]);
-
   // ── Geometry: fractions of the track for the playhead, ruler and markers ──
   const position  = value - first + 1;
-  const stepLabel = isLive ? 'LIVE' : `Frame ${position} / ${count}`;
+  const valueText = count === 0 ? 'no frames'
+    : `frame ${position}${isLive ? ' (live)' : ''}${commandCount > 0 ? `, command ${commandValue + 1}` : ''}`;
   const pad   = padTo(count);
   const span  = Math.max(0, last - first);
   const marked = Object.entries(linted).filter(([id, l]) => l.count > 0 && Number(id) >= first && Number(id) <= last);
@@ -134,7 +128,9 @@ export function TimelineSlider() {
           <span className={`tl__flag${frac(value - first, span) > 0.5 ? ' tl__flag--end' : ''}`} aria-hidden="true">{pad(position)}</span>
         )}
         {marked.length > 0 && (
-          <div className="timeline-bar__marks" role="img" aria-label={`Frames with lint findings: ${marked.map(([id]) => id).join(', ')}`}>
+          <div className="timeline-bar__marks" role="img" aria-label={`Frames with lint findings: ${(['error', 'warning', 'info'] as const)
+            .map((sev) => [sev, marked.filter(([, l]) => l.worst === sev).map(([id]) => id)] as const)
+            .filter(([, ids]) => ids.length > 0).map(([sev, ids]) => `${sev} in ${ids.join(', ')}`).join('; ')}`}>
             {marked.map(([id, l]) => (
               <span
                 key={id}
@@ -153,9 +149,9 @@ export function TimelineSlider() {
           step={1}
           disabled={count === 0}
           onChange={handleChange}
-          onKeyDown={handleKeyDown}
-          aria-label={`Timeline — ${stepLabel}`}
-          aria-valuetext={stepLabel}
+          aria-label="Timeline frame"
+          aria-valuetext={valueText}
+          aria-keyshortcuts="Shift+ArrowLeft Shift+ArrowRight Home End"
         />
       </div>
       <output className="timeline-bar__readout" title="Frame id">{count === 0 ? '—' : isLive ? (offline ? 'last frame' : 'live edge') : `id #${value}`}</output>
@@ -173,7 +169,8 @@ export function TimelineSlider() {
           disabled={commandCount === 0}
           onChange={(e) => scheduleCommand(Number(e.target.value))}
           aria-label="Command in frame"
-          aria-valuetext={`Command ${commandValue + 1} of ${commandCount}`}
+          aria-valuetext={`command ${commandValue + 1} of ${commandCount}`}
+          data-command-slider
         />
       </div>
       <output className="timeline-bar__readout timeline-bar__command">

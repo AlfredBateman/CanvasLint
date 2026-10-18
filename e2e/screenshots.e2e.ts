@@ -79,7 +79,7 @@ test(`panel states: ${PREFIX}`, async ({ context, baseUrl, openPanel, tabId }, i
     // scrubbed: the leaking frame (the 10th), a command picked
     const slider = panel.getByLabel(/^Timeline/);
     await slider.press('Home');
-    for (let i = 0; i < 9; i++) await slider.press('ArrowRight');
+    for (let i = 0; i < 9; i++) await slider.press('Shift+ArrowRight');
     await panel.locator('.command-item').nth(6).click();
     await panel.waitForTimeout(400);
     await shot(panel, 'scrubbed');

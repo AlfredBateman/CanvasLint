@@ -5,6 +5,9 @@
  * and including it; clicking it again replays the whole frame. The selection
  * is the command cursor the timeline's command slider moves too.
  *
+ * A listbox with one tab stop: the list has focus and names the selected row with
+ * aria-activedescendant; ↑/↓ and ←/→ move the selection (←/→ via useShortcuts).
+ *
  * Virtualized: rows have a fixed height (ROW_H, set in panel.css), and only the
  * rows in view plus OVERSCAN on each side are in the DOM, so a 10,000-command
  * frame renders a few dozen rows. Rows are memoized; moving the cursor
@@ -13,6 +16,7 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePanelStore, selectActions } from '../usePanelStore';
+import { stepCommand } from '../useShortcuts';
 import type { CanvasCommand, SerializedRef } from '../../types/canvas-commands';
 
 /** Row height in px; must match `--row-h` in panel.css. */
@@ -30,23 +34,27 @@ function describe(cmd: CanvasCommand): string {
 interface RowProps {
   cmd:      CanvasCommand;
   index:    number;
+  total:    number;
   selected: boolean;
   after:    boolean;
   onPick:   (index: number) => void;
 }
 
-const Row = memo(function Row({ cmd, index, selected, after, onPick }: RowProps) {
+const Row = memo(function Row({ cmd, index, total, selected, after, onPick }: RowProps) {
   const label = describe(cmd);
   return (
-    <button
-      role="listitem"
+    <div
+      id={`cmd-${index}`}
+      role="option"
+      aria-selected={selected}
+      aria-posinset={index + 1}
+      aria-setsize={total}
       className={`command-item${selected ? ' command-item--selected' : ''}${after ? ' command-item--after' : ''}`}
       onClick={() => onPick(index)}
-      aria-current={selected ? 'true' : undefined}
     >
       <span className="command-item__index" aria-hidden="true">{String(index).padStart(3, '0')}</span>
       <span className="command-item__label" title={label}>{label}</span>
-    </button>
+    </div>
   );
 });
 
@@ -86,25 +94,38 @@ export function CommandList() {
   const last  = Math.min(commands.length, Math.ceil((scrollTop + viewHeight) / ROW_H) + OVERSCAN);
   const rows  = [];
   for (let i = first; i < last; i++) {
-    rows.push(<Row key={i} cmd={commands[i]} index={i} selected={i === commandCursor} after={i > end} onPick={pick} />);
+    rows.push(<Row key={i} cmd={commands[i]} index={i} total={commands.length} selected={i === commandCursor} after={i > end} onPick={pick} />);
   }
 
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowDown') stepCommand(1);
+    else if (e.key === 'ArrowUp') stepCommand(-1);
+    else return;
+    e.preventDefault();
+  };
+
   return (
-    <div
-      ref={listRef}
-      className="command-list"
-      role="list"
-      aria-label="Frame commands"
-      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-    >
-      {loaded ? (
-        <div className="command-list__window" style={{ height: commands.length * ROW_H }}>
-          <div style={{ transform: `translateY(${first * ROW_H}px)` }}>{rows}</div>
-        </div>
-      ) : (
-        <p className="empty">{hasFrames ? 'No frame loaded.' : 'No commands yet. They appear when the inspected page draws.'}</p>
-      )}
-      {loaded?.frame.truncated && <p className="empty">Frame truncated at the history's byte cap.</p>}
-    </div>
+    <>
+      <div
+        ref={listRef}
+        className="command-list"
+        // The empty-state text is not a listbox child, so the role is only there with rows.
+        role={loaded ? 'listbox' : undefined}
+        tabIndex={loaded ? 0 : undefined}
+        aria-label={loaded ? 'Commands' : undefined}
+        aria-activedescendant={loaded && commandCursor !== null ? `cmd-${commandCursor}` : undefined}
+        onKeyDown={onKeyDown}
+        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      >
+        {loaded ? (
+          <div className="command-list__window" style={{ height: commands.length * ROW_H }}>
+            <div style={{ transform: `translateY(${first * ROW_H}px)` }}>{rows}</div>
+          </div>
+        ) : (
+          <p className="empty">{hasFrames ? 'No frame loaded.' : 'No commands yet. They appear when the inspected page draws.'}</p>
+        )}
+      </div>
+      {loaded?.frame.truncated && <p className="empty">Frame truncated at the history’s byte cap.</p>}
+    </>
   );
 }

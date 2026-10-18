@@ -114,3 +114,18 @@ Found by bisecting with 15 s × 1 runs (one change at a time, noise about ±0.2 
 ## Regression check
 
 Manual, not in CI: see "Bench" in `CLAUDE.md`. Compare `npm run bench` medians against the "After" columns above.
+
+## Keyboard and accessibility pass
+
+`CommandList.tsx` changed (rows are `div role="option"` in a `listbox`, not buttons), plus a window `keydown` listener and a footer. Bench run after it, 3 × 30 s medians (npm run bench), compared with the "Redesign, final" column above, which was measured in another session:
+
+| | This change | Redesign, final | Table at the top |
+|---|---:|---:|---:|
+| Page frame time with extension | 4.09 ms | 4.01 ms | 4.07 ms |
+| Rows in the DOM | 35 | – | 36 |
+| Panel main thread, live mode | 44 ms/s | 42 ms/s | 33 ms/s |
+| Panel main thread, pinned frame while recording | 7 ms/s | 7 ms/s | 6 ms/s |
+| Frame switch avg / p95 | 22.7 / 24.2 ms | 22.9 / 24.1 ms | 21.1 / 22.4 ms |
+| Command scrub step avg / p95 | 5.25 / 6.0 ms | 5.12 / 6.0 ms | 3.7 / 4.5 ms |
+
+Within 5 % of the redesign numbers on every row. This is not an A/B against the previous commit in one session, so a change of that size would not show. The known gaps to the first table (scrub step, live mode) are the ones recorded above and are unchanged, not fixed.

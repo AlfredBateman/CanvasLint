@@ -6,6 +6,7 @@
  *   notices (offline file, file error, lost history, lost link), only when there is one
  *   TimelineSlider (frames and commands)
  *   [CommandList | ReplayCanvas | Findings and State tabs], the columns resizable
+ *   footer with the keyboard shortcuts (see useShortcuts.ts)
  */
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -14,6 +15,7 @@ import { OFFLINE_ID, setOffline, withOffline } from './offline';
 import { buildRecording, encodeRecording, readRecording, recordingFileName, RecordingError } from '../types/recording';
 import { useFrames }       from './useFrames';
 import { useFindings }     from './useFindings';
+import { useShortcuts }    from './useShortcuts';
 import { usePanelStore, selectActions } from './usePanelStore';
 import { PanelHeader }    from './components/PanelHeader';
 import { TimelineSlider } from './components/TimelineSlider';
@@ -35,6 +37,8 @@ function readCols(): { l: number; r: number } {
   } catch { /* no storage: use the defaults */ }
   return DEFAULT_COLS;
 }
+
+const TABS = ['findings', 'state'] as const;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), Math.max(lo, hi));
 
@@ -126,6 +130,9 @@ export function PanelApp() {
     }
   }, [recordingStatus, sendToWorker]);
 
+  const connected = connectionStatus === 'connected';
+  useShortcuts(useCallback(() => { if (connected) handleToggleRecording(); }, [connected, handleToggleRecording]));
+
   const handleHardReset = useCallback(() => {
     hardReset();
     sendToWorker({
@@ -133,6 +140,17 @@ export function PanelApp() {
       payload: { tabId: chrome.devtools.inspectedWindow.tabId },
     });
   }, [hardReset, sendToWorker]);
+
+  // Tabs: ←/→ switch (wrapping), Home/End go to the first/last, focus follows.
+  const onTabKey = (e: React.KeyboardEvent) => {
+    const i = TABS.indexOf(tab);
+    const next = e.key === 'ArrowRight' ? (i + 1) % TABS.length : e.key === 'ArrowLeft' ? (i + TABS.length - 1) % TABS.length
+      : e.key === 'Home' ? 0 : e.key === 'End' ? TABS.length - 1 : -1;
+    if (next < 0) return;
+    e.preventDefault();
+    setTab(TABS[next]);
+    document.getElementById(`tab-${TABS[next]}`)?.focus();
+  };
 
   // Effective widths: the saved ones, kept inside the minimums for the room there is.
   const room = mainWidth - 2; // the two 1px splitters
@@ -166,7 +184,7 @@ export function PanelApp() {
         <div className="notice notice--offline" role="status">
           <span className="notice__tag label">offline</span>
           <span className="notice__text">
-            Showing the recording in "{offline.name}", not the inspected page. Live capture continues
+            Showing the recording in “{offline.name}”, not the inspected page. Live capture continues
             separately.{offline.droppedAssets > 0 ? ` ${offline.droppedAssets} image URL(s) in the file are not loaded (only inline images are), so those draws replay as warnings.` : ''}
           </span>
           <button className="btn" onClick={handleBackToLive}>Back to live</button>
@@ -221,19 +239,27 @@ export function PanelApp() {
         <Splitter label="Resize inspector" value={r} min={MIN.r} max={room - MIN.c - l} dir={-1} onChange={resize('r')} />
 
         <section className="pane pane--inspector" aria-label="Inspector">
-          <div className="pane__header pane__tabs" role="tablist">
-            <button role="tab" aria-selected={tab === 'findings'} className="pane__tab" onClick={() => setTab('findings')}>
+          <h2 className="sr-only">Inspector</h2>
+          <div className="pane__header pane__tabs" role="tablist" aria-label="Inspector" onKeyDown={onTabKey}>
+            <button role="tab" id="tab-findings" aria-controls="panel-findings" aria-selected={tab === 'findings'} tabIndex={tab === 'findings' ? 0 : -1} className="pane__tab" onClick={() => setTab('findings')}>
               Findings <span className="pane__count">{findingCount}</span>
             </button>
-            <button role="tab" aria-selected={tab === 'state'} className="pane__tab" onClick={() => setTab('state')}>
+            <button role="tab" id="tab-state" aria-controls="panel-state" aria-selected={tab === 'state'} tabIndex={tab === 'state' ? 0 : -1} className="pane__tab" onClick={() => setTab('state')}>
               State
             </button>
           </div>
           {/* Findings stay mounted. The inspector re-renders on every replay, so it mounts only while shown. */}
-          <div className="pane__body" role="tabpanel" hidden={tab !== 'findings'}><FindingsList /></div>
-          <div className="pane__body" role="tabpanel" hidden={tab !== 'state'}>{tab === 'state' && <StateInspector />}</div>
+          <div className="pane__body" role="tabpanel" id="panel-findings" aria-labelledby="tab-findings" hidden={tab !== 'findings'}><FindingsList /></div>
+          <div className="pane__body" role="tabpanel" id="panel-state" aria-labelledby="tab-state" hidden={tab !== 'state'}>{tab === 'state' && <StateInspector />}</div>
         </section>
       </main>
+
+      <footer className="shortcuts label" aria-label="Keyboard shortcuts">
+        <span><kbd>←</kbd><kbd>→</kbd> command</span>
+        <span><kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> frame</span>
+        <span><kbd>Home</kbd><kbd>End</kbd> oldest / live</span>
+        <span><kbd>Space</kbd> pause / resume</span>
+      </footer>
     </div>
   );
 }

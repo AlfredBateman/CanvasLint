@@ -15,6 +15,9 @@ const GROUPS: { severity: Severity; label: string }[] = [
   { severity: 'info',    label: 'Info' },
 ];
 
+/** Colour is never the only signal: each severity also has its own shape (the timeline markers use the same three). */
+const ICON: Record<Severity, string> = { error: '✖', warning: '▲', info: '◆' };
+
 const SEVERITY = new Map(RULES.map((r) => [r.id, r.severity]));
 
 export function FindingsList() {
@@ -39,7 +42,7 @@ export function FindingsList() {
         if (!items.length) return null;
         return (
           <section key={severity} aria-label={label}>
-            <h3 className={`findings__group findings__group--${severity}`}>{label} <span>{items.length}</span></h3>
+            <h3 className={`findings__group findings__group--${severity}`}><span aria-hidden="true">{ICON[severity]}</span> {label} <span>{items.length}</span></h3>
             <ul>
               {items.map((f, i) => {
                 const first = f.commandIndices[0];
@@ -53,11 +56,11 @@ export function FindingsList() {
                       aria-current={first !== undefined && first === commandCursor ? 'true' : undefined}
                       onClick={() => first !== undefined && setCommandCursor(first)}
                     >
-                      <span className="finding__rule">{f.ruleId} {titles.get(f.ruleId)}</span>
+                      <span className="finding__rule"><span className="finding__icon" aria-hidden="true">{ICON[severity]}</span> {f.ruleId} {titles.get(f.ruleId)}</span>
                       <span className="finding__msg">{f.message}</span>
                       <span className="finding__where">{where}</span>
                     </button>
-                    <a className="finding__docs" href={f.docsUrl} target="_blank" rel="noreferrer">docs</a>
+                    <a className="finding__docs" href={f.docsUrl} target="_blank" rel="noreferrer" aria-label={`${f.ruleId} docs (opens in a new tab)`}>docs</a>
                   </li>
                 );
               })}

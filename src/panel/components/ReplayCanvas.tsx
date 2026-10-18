@@ -137,7 +137,7 @@ export function ReplayCanvas() {
           height={height}
           style={zoom === 'fit' ? { width: `min(100cqw, ${(100 * width) / height}cqh)` } : { width, height }}
           hidden={!loaded}
-          aria-label="Canvas replay view"
+          aria-label={loaded ? `Replay of frame ${loaded.frame.id}, ${commandCursor === null ? 'all commands' : `up to command ${commandCursor}`}` : 'Canvas replay view'}
           role="img"
         />
 
