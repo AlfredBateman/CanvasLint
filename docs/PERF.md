@@ -161,20 +161,20 @@ Both gaps stay open, now with these reasons, in docs/LEDGER.md.
 
 `npm run bench`, 3 × 30 s medians, next to the "After" table at the top (`7b837b2`). The machine was not the same from run to run on this day: in some runs the page without the extension took 3.7 ms per frame, as in the "After" table, in others 5.7–7.8 ms. Runs in the slow state don't compare with the table, only with runs in the same state (each commit message has its A/B).
 
-| | `c5fd770` | `085eef3` (S5) | `78d9c49` (last code change) | "After" (`7b837b2`) |
+| | `c5fd770` | `085eef3` (S5) | `08900f7` (1.1.0, idle machine) | "After" (`7b837b2`) |
 |---|---:|---:|---:|---:|
-| Machine (page without extension) | 4.23 ms | 3.76 ms | **7.15 ms, busy** | 3.73 ms |
-| Page frame time with extension | 4.58 ms | 4.11 ms | 8.40 ms | 4.07 ms |
-| Frame time p95 with extension | 9.7 ms | 8.7 ms | 15.7 ms | 8.6 ms |
-| Worker CPU per page frame | 1.62 ms | 1.52 ms | 1.67 ms | 1.55 ms |
-| Worker heap after 30 s | 32.4 MB | 32.7 MB | 32.9 MB | 32.6 MB |
+| Machine (page without extension) | 4.23 ms | 3.76 ms | **3.76 ms** | 3.73 ms |
+| Page frame time with extension | 4.58 ms | 4.11 ms | 4.10 ms | 4.07 ms |
+| Frame time p95 with extension | 9.7 ms | 8.7 ms | 8.7 ms | 8.6 ms |
+| Worker CPU per page frame | 1.62 ms | 1.52 ms | 1.69 ms | 1.55 ms |
+| Worker heap after 30 s | 32.4 MB | 32.7 MB | 32.5 MB | 32.6 MB |
 | Command-list rows in the DOM | 35 | 35 | 35 | 36 |
-| Panel main thread, live | 46 ms/s | 43 ms/s | 98 ms/s | 33 ms/s |
-| Panel main thread, pinned | 7 ms/s | 7 ms/s | 15 ms/s | 6 ms/s |
-| Frame switch avg | 23.9 ms | 23.4 ms | 32.9 ms | 21.1 ms |
-| Scrub step avg | 5.53 ms | 5.31 ms | 11.09 ms | 3.7 ms |
-| Bench page fps, panel live | 100.2 | 100.8 | 104.7 | 111.4 |
+| Panel main thread, live | 46 ms/s | 43 ms/s | 42 ms/s | 33 ms/s |
+| Panel main thread, pinned | 7 ms/s | 7 ms/s | 7 ms/s | 6 ms/s |
+| Frame switch avg | 23.9 ms | 23.4 ms | 23.63 ms | 21.1 ms |
+| Scrub step avg | 5.53 ms | 5.31 ms | 5.17 ms | 3.7 ms |
+| Bench page fps, panel live | 100.2 | 100.8 | 113 | 111.4 |
 
-**`78d9c49` was measured on a busy machine** (another browser used 86 % of a core, 38–45 % total CPU load; two full runs, both in this state: page 8.26 / 8.40 ms, worker 1.65 / 1.67 ms per frame), so its page and panel rows do not compare with the other columns. The commits after `085eef3` were each compared with their parent in the same machine state (commit messages): none moved a number outside the run-to-run spread, and `0fc3ee1` lowered worker CPU. Re-run `npm run bench` on an idle machine to fill this column properly.
+**`08900f7` was measured on an idle machine.** Conditions: before the run, total CPU load 1 % and no process above 10 % of a core (a browser that had used 87 % of a core was closed first); on AC power (Windows reported it online after the run), `npm run bench` as in `CLAUDE.md`, 3 × 30 s medians, nothing else started until it finished (about 6 min). The page without the extension measured 3.76 ms, as in the "After" table, so this column compares with it. The same HEAD had been measured on a busy machine earlier (page without extension 7.15 ms, with 8.40 ms, live 98 ms/s, scrub step 11.09 ms); that run was replaced by this one. The commits after `085eef3` were each compared with their parent in the same machine state (commit messages): none moved a number outside the run-to-run spread, and `0fc3ee1` lowered worker CPU.
 
-Against the "After" table, on a quiet machine (`085eef3`): page overhead +9 % (4.11 vs 3.76 ms without, as in the table), worker CPU −2 %, and the two panel gaps described above (live +30 %, scrub step +44 %), whose reasons are measured.
+Against the "After" table, on this idle run: page frame time +0.8 % over the table (4.10 vs 4.07 ms), +9 % over the page without the extension (4.10 vs 3.76 ms); p95 8.7 vs 8.6 ms; worker CPU per page frame **+9 %** (1.69 vs 1.55 ms, inside the 10 % band; the three runs gave 1.69, 1.70 and 1.51); frame switch **+12 %** (23.63 vs 21.1 ms, over the band; 23.0–23.9 ms in every run since the UI redesign); and the two panel gaps already explained above: live mode **+27 %** (42 vs 33 ms/s) and scrub step **+40 %** (5.17 vs 3.7 ms). None of these is new; they are the rows recorded in "The live-mode and scrub-step gaps, measured" and not fixed.
