@@ -228,3 +228,36 @@ test('worker restart, then navigation: the new page replaces the old one\'s canv
   expect(await panel.locator('.replay-canvas').evaluate((c: HTMLCanvasElement) => [c.width, c.height])).toEqual([400, 300]);
   await expect(panel.locator('.notice--warning')).toBeHidden();
 });
+
+test('worker restart while paused: the panel shows the page\'s state and Rec resumes it', async ({ context, baseUrl, workerState, openPanel, tabId, stopWorker }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  const panel = await openPanel(await tabId(page));
+  await draw(page, 3);
+  await expect(panel.locator('.command-item')).toHaveCount(3);
+  await panel.getByRole('button', { name: 'Pause recording' }).click();
+  await expect(panel.getByRole('button', { name: 'Start recording' })).toBeVisible();
+
+  await stopWorker();
+  await expect(panel.locator('.notice--warning')).toContainText('Capture was interrupted');
+  await expect(panel.getByRole('button', { name: 'Start recording' })).toBeVisible(); // still paused: the page says so
+  await panel.getByRole('button', { name: 'Start recording' }).click();
+  await expect(panel.getByRole('button', { name: 'Pause recording' })).toBeVisible();
+  await draw(page, 4);
+  await expect.poll(async () => (await workerState(page)).commandCount).toBe(4);
+});
+
+test('a tab paused before a navigation stays paused on the new page', async ({ context, baseUrl, workerState, openPanel, tabId }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  const panel = await openPanel(await tabId(page));
+  await draw(page, 3);
+  await expect(panel.locator('.command-item')).toHaveCount(3);
+  await panel.getByRole('button', { name: 'Pause recording' }).click();
+  await expect(panel.getByRole('button', { name: 'Start recording' })).toBeVisible();
+
+  await page.goto(`${baseUrl}/big.html`);
+  await waitForInject(page);
+  await countBatches(page);
+  await expect.poll(() => drawAndCountBatches(page, 1)).toBe(0); // the new page was told to pause
+  expect((await workerState(page)).recordingStatus).toBe('paused');
+  await expect(panel.getByRole('button', { name: 'Start recording' })).toBeVisible();
+});

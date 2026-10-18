@@ -116,7 +116,12 @@ export interface RelayCanvasMetaMessage {
  */
 export interface PageHelloMessage {
   readonly type: 'PAGE_HELLO';
-  readonly payload: { pageId: string };
+  /**
+   * `paused`: the page's capture state, which the worker adopts (the page is the
+   * source of truth). null until the page got its first CONTROL: a new page then
+   * takes the tab's state.
+   */
+  readonly payload: { pageId: string; paused: boolean | null };
 }
 
 export type ContentToWorkerMessage =
@@ -124,6 +129,15 @@ export type ContentToWorkerMessage =
   | RelayCommandBatchMessage
   | RelayCanvasMetaMessage
   | PageNavigatedMessage;
+
+/**
+ * Worker → content script, as a one-off chrome.tabs.sendMessage: open the relay
+ * port. Sent when a panel subscribes to a tab that has none, e.g. a paused page
+ * after a worker restart (it posts no batch that would re-dial).
+ */
+export interface ContentConnectMessage {
+  readonly type: 'CONNECT';
+}
 
 /** Worker → content script, forwarded to the MAIN-world inject script. */
 export interface ContentControlMessage {

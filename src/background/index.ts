@@ -4,7 +4,9 @@
  * Owns two long-lived Port families:
  *
  *   'content-relay'  — one per tab (top frame only), opened by the content
- *                      script on its first batch. Carries RELAY_COMMAND_BATCH /
+ *                      script on its first batch, or when asked (CONNECT, sent
+ *                      as a one-off message when a panel subscribes to a tab
+ *                      without one). Carries PAGE_HELLO / RELAY_COMMAND_BATCH /
  *                      PAGE_NAVIGATED in, and CONTROL (pause/resume/reset) out.
  *
  *   'devtools'       — one per open DevTools panel. DEVTOOLS_INIT subscribes
@@ -35,6 +37,7 @@
 import {
   CONTENT_RELAY_PORT_NAME,
   type ContentToWorkerMessage,
+  type ContentConnectMessage,
   type ContentControlMessage,
   type CanvasMeta,
   type PanelToWorkerMessage,
@@ -167,14 +170,20 @@ chrome.runtime.onConnect.addListener((port) => {
     if (tabId === undefined) { port.disconnect(); return; }
 
     relayPorts.set(tabId, port);
-    // The page's inject script starts capturing; bring it in line with the tab.
-    if (pausedTabs.has(tabId)) sendControl(tabId, 'pause');
 
     port.onMessage.addListener((message: ContentToWorkerMessage) => void booted.then(() => {
       if (message.type === 'PAGE_HELLO') {
-        if (pages.get(tabId)?.pageId === message.payload.pageId) return; // the same page, reconnecting
+        const { pageId, paused } = message.payload;
+        // The page is the source of truth for its capture state; a page never told yet takes the tab's.
+        if (paused === null) {
+          if (pausedTabs.has(tabId)) sendControl(tabId, 'pause');
+        } else if (paused !== pausedTabs.has(tabId)) {
+          if (paused) pausedTabs.add(tabId); else pausedTabs.delete(tabId);
+          postToPanels(tabId, { type: 'RECORDING_STATUS', payload: { status: statusOf(tabId) } });
+        }
+        if (pages.get(tabId)?.pageId === pageId) return; // the same page, reconnecting
         clearTab(tabId, true); // also drops `interrupted`: nothing of this page was lost
-        pages.set(tabId, { pageId: message.payload.pageId, canvases: [] });
+        pages.set(tabId, { pageId, canvases: [] });
         persist();
         postToPanels(tabId, snapshotOf(tabId));
         return;
@@ -220,8 +229,13 @@ chrome.runtime.onConnect.addListener((port) => {
   if (port.name === 'devtools') {
     port.onMessage.addListener((message: PanelToWorkerMessage) => void booted.then(() => {
       if (message.type === 'DEVTOOLS_INIT') {
-        panels.set(port, message.payload.tabId);
-        post(port, snapshotOf(message.payload.tabId));
+        const { tabId } = message.payload;
+        panels.set(port, tabId);
+        post(port, snapshotOf(tabId));
+        // No port to the page (e.g. a paused page after a restart): ask it to dial, so it reports its state and CONTROL can reach it.
+        if (!relayPorts.has(tabId)) {
+          chrome.tabs.sendMessage(tabId, { type: 'CONNECT' } satisfies ContentConnectMessage).catch(() => { /* no content script there */ });
+        }
         return;
       }
 

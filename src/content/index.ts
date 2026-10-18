@@ -25,7 +25,9 @@
  *      touch a 2D canvas never wake or hold the service worker.
  *   2. If the port drops (worker idle-killed), the next batch re-dials.
  *      connect() is synchronous and queues messages, so nothing is buffered here.
- *      Every new port starts with PAGE_HELLO (this page load's id).
+ *      Every new port starts with PAGE_HELLO: this page load's id and its
+ *      capture state, which the worker adopts. A paused page sends no batch,
+ *      so a restarted worker asks it to dial (CONNECT) when a panel subscribes.
  *   3. After an extension reload this script is orphaned (chrome.runtime.id is
  *      gone, connect() throws): it unhooks itself and stays silent.
  *
@@ -38,6 +40,7 @@
 import {
   CONTENT_RELAY_PORT_NAME,
   isPageMessage,
+  type ContentConnectMessage,
   type ContentControlMessage,
   type ContentToWorkerMessage,
 } from '../types/messages';
@@ -49,24 +52,28 @@ let relayPort: chrome.runtime.Port | null = null;
 /** This page load's id (not crypto.randomUUID: that needs a secure context). */
 const PAGE_ID = `${performance.timeOrigin}-${Math.random()}`;
 
+/** The inject script's capture state as last set through here (CONTROL is its only switch); null before the first. */
+let paused: boolean | null = null;
+
 function openRelayPort(): chrome.runtime.Port {
   const port = chrome.runtime.connect({ name: CONTENT_RELAY_PORT_NAME });
-  port.postMessage({ type: 'PAGE_HELLO', payload: { pageId: PAGE_ID } } satisfies ContentToWorkerMessage);
+  port.postMessage({ type: 'PAGE_HELLO', payload: { pageId: PAGE_ID, paused } } satisfies ContentToWorkerMessage);
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError; // Suppress unchecked lastError warnings
     relayPort = null;
   });
   port.onMessage.addListener((msg: ContentControlMessage) => {
+    paused = msg.payload.cmd === 'pause';
     window.dispatchEvent(new CustomEvent('__canvasLint:control', { detail: { cmd: msg.payload.cmd } }));
   });
   return port;
 }
 
-/** Posts to the worker, opening the port on first use. Returns false once orphaned. */
-function send(msg: ContentToWorkerMessage): boolean {
+/** Posts to the worker (or, without `msg`, just opens the port), opening it on first use. Returns false once orphaned. */
+function send(msg?: ContentToWorkerMessage): boolean {
   try {
     relayPort ??= openRelayPort();
-    relayPort.postMessage(msg);
+    if (msg) relayPort.postMessage(msg);
     return true;
   } catch {
     // Port died between onDisconnect and here: drop it, the next batch re-dials.
@@ -94,6 +101,11 @@ function onPageMessage(event: MessageEvent): void {
 }
 
 window.addEventListener('message', onPageMessage);
+
+// The worker asks for a port when a panel subscribes and this page has none.
+chrome.runtime.onMessage.addListener((msg: ContentConnectMessage) => {
+  if (msg?.type === 'CONNECT') send();
+});
 
 // ─── Navigation Detection ─────────────────────────────────────────────────────
 
