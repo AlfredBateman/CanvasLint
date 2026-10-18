@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { createReplayer } from './replayEngine';
 import type { CanvasCommand } from '../types/canvas-commands';
 
-/** A 2D context stand-in that counts method calls; setters are plain properties. */
+/** A 2D context stand-in that counts method calls; setters are plain properties. reset() (a replay from 0) is counted too and restores lineWidth. */
 function fakeContext() {
   const calls: Record<string, number> = {};
   const canvas = { width: 10, height: 10 };
-  const ctx = new Proxy({ canvas } as Record<string, unknown>, {
+  const target: Record<string, unknown> = { canvas, reset: () => { calls.reset = (calls.reset ?? 0) + 1; target.lineWidth = 1; } };
+  const ctx = new Proxy(target, {
     get: (target, key: string) => key in target ? target[key] : (() => { calls[key] = (calls[key] ?? 0) + 1; }),
   });
   return { ctx: ctx as unknown as CanvasRenderingContext2D, calls, canvas };
@@ -23,10 +24,10 @@ describe('createReplayer', () => {
     const commands = rects(10);
 
     expect(replay(ctx, commands, 4, assets).executed).toBe(5);
-    expect([calls.fillRect, calls.resetTransform]).toEqual([5, 1]);
+    expect([calls.fillRect, calls.reset]).toEqual([5, 1]);
 
     expect(replay(ctx, commands, 7, assets).executed).toBe(8); // totals since command 0
-    expect([calls.fillRect, calls.resetTransform]).toEqual([8, 1]); // 3 more, no reset
+    expect([calls.fillRect, calls.reset]).toEqual([8, 1]); // 3 more, no reset
   });
 
   it('replays from 0 going backward, on another frame, or after a resize', () => {
@@ -36,14 +37,14 @@ describe('createReplayer', () => {
     replay(ctx, commands, 7, assets);
 
     replay(ctx, commands, 2, assets);      // backward
-    expect([calls.fillRect, calls.resetTransform]).toEqual([8 + 3, 2]);
+    expect([calls.fillRect, calls.reset]).toEqual([8 + 3, 2]);
 
     replay(ctx, rects(10), 2, assets);      // another (or refetched) frame
-    expect([calls.fillRect, calls.resetTransform]).toEqual([11 + 3, 3]);
+    expect([calls.fillRect, calls.reset]).toEqual([11 + 3, 3]);
 
     canvas.width = 20;                     // bitmap resized, so cleared
     replay(ctx, commands, 2, assets);
-    expect(calls.resetTransform).toBe(4);
+    expect(calls.reset).toBe(4);
   });
 
   it('reports the state after the selected command and the one before it, and the save() depth', () => {
@@ -63,13 +64,13 @@ describe('createReplayer', () => {
     expect([r.prev?.lineWidth, r.state.lineWidth]).toEqual(['1', '3']);
 
     r = replay(ctx, commands, 2, assets); // one step forward: the old state becomes `prev`, no reset
-    expect([r.prev?.lineWidth, r.state.saveDepth, calls.resetTransform]).toEqual(['3', '2', 1]);
+    expect([r.prev?.lineWidth, r.state.saveDepth, calls.reset]).toEqual(['3', '2', 1]);
 
     r = replay(ctx, commands, 5, assets);  // several steps: prev is the state after command 4
-    expect([r.prev?.saveDepth, r.state.saveDepth, calls.resetTransform]).toEqual(['0', '0', 1]);
+    expect([r.prev?.saveDepth, r.state.saveDepth, calls.reset]).toEqual(['0', '0', 1]);
 
     r = replay(ctx, commands, 0, assets); // backward: replays from 0; prev is the initial state
-    expect([r.prev?.saveDepth, r.state.saveDepth, r.prev?.lineWidth, calls.resetTransform]).toEqual(['0', '1', '1', 2]);
+    expect([r.prev?.saveDepth, r.state.saveDepth, r.prev?.lineWidth, calls.reset]).toEqual(['0', '1', '1', 2]);
 
     expect(replay(ctx, [], -1, assets)).toMatchObject({ index: -1, prev: null }); // empty frame
   });

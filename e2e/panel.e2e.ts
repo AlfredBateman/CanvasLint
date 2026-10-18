@@ -74,6 +74,59 @@ test('S14: the replay stays correct after a panel resize and a DPR change', asyn
   }
 });
 
+test('S2: a clip set in one frame does not leak into the replay of another', async ({ context, baseUrl, openPanel, tabId }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  const panel = await openPanel(await tabId(page));
+  const probe = () => replayPixels(panel, [[5, 5], [50, 50], [150, 50]]);
+  await page.evaluate(() => { // frame A: red, then a top-level clip it leaves behind
+    const ctx = document.querySelector('canvas')!.getContext('2d')!;
+    ctx.fillStyle = '#ff0000';
+    ctx.fillRect(0, 0, 200, 100);
+    ctx.beginPath();
+    ctx.rect(0, 0, 10, 10);
+    ctx.clip();
+  });
+  const red = [255, 0, 0, 255];
+  await expect.poll(probe).toEqual([200, 100, red, red, red]);
+  const firstVisit = await probe();
+
+  await page.evaluate(async () => { // frame B: clipped to the right half, green
+    await new Promise(requestAnimationFrame);
+    const ctx = document.querySelector('canvas')!.getContext('2d')!;
+    ctx.beginPath();
+    ctx.rect(100, 0, 100, 100);
+    ctx.clip();
+    ctx.fillStyle = '#00ff00';
+    ctx.fillRect(0, 0, 200, 100);
+  });
+  await expect(panel.locator('.frame-counter__total')).toHaveText('/ 0002 frm');
+  // Replayed from a default context, B has no clip but its own.
+  await expect.poll(probe).toEqual([200, 100, [0, 0, 0, 0], [0, 0, 0, 0], [0, 255, 0, 255]]);
+
+  await panel.getByLabel(/^Timeline/).press('Home'); // back to A
+  await expect(panel.locator('.frame-counter__step').first()).toHaveText('0001');
+  await expect.poll(probe).toEqual(firstVisit);
+});
+
+test('S2: stepping back replays from a context without the current path', async ({ context, baseUrl, openPanel, tabId }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  const panel = await openPanel(await tabId(page));
+  await page.evaluate(() => {
+    const ctx = document.querySelector('canvas')!.getContext('2d')!;
+    ctx.rect(0, 0, 50, 50);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.rect(100, 50, 50, 50); // never filled
+  });
+  await expect(panel.locator('.command-item')).toHaveCount(4);
+  const black = [0, 0, 0, 255];
+  const clear = [0, 0, 0, 0];
+  await expect.poll(() => replayPixels(panel, [[10, 10], [120, 70]])).toEqual([200, 100, black, clear]);
+  await panel.locator('.command-item').nth(1).click(); // back to fill()
+  await expect(panel.locator('.timeline-bar__command')).toHaveText('2 / 4');
+  await expect.poll(() => replayPixels(panel, [[10, 10], [120, 70]])).toEqual([200, 100, black, clear]);
+});
+
 test('S15: the warning count follows the replay while scrubbing frames and commands', async ({ context, baseUrl, openPanel, tabId }) => {
   const page = await openCanvasPage(context, `${baseUrl}/test.html`);
   const panel = await openPanel(await tabId(page));

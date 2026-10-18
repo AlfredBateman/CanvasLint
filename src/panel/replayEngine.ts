@@ -5,11 +5,11 @@
  *
  * ── What "deterministic replay" means here ───────────────────────────────────
  * To show one frame at step N, we:
- *   1. Clear the replay canvas.
- *   2. Reset the 2D context to default state (same as a freshly-created canvas).
- *   3. Execute the frame's commands 0 … N in emission order.
+ *   1. ctx.reset(): pixels, state stack, clip, current path and every property
+ *      back to a freshly-created canvas's.
+ *   2. Execute the frame's commands 0 … N in emission order.
  * State set in earlier frames (transform, styles) is not carried over.
- * Moving forward within the same frame skips 1–2 and runs only the new commands
+ * Moving forward within the same frame skips 1 and runs only the new commands
  * (createReplayer). There are no pixel checkpoints: the context state a step
  * needs (transform, styles, clip, the current path) can't be read back from pixels.
  *
@@ -140,50 +140,6 @@ function resolveStyle(
     atIndex: cmdIndex,
   });
   return 'transparent';
-}
-
-// ─── Context reset ────────────────────────────────────────────────────────────
-
-/**
- * Resets a 2D context to its post-construction default state.
- * Resizing the canvas clears pixels but does NOT reset transform/styles.
- * We must do both.
- */
-function resetContext(ctx: CanvasRenderingContext2D): void {
-  const { width, height } = ctx.canvas;
-
-  // Pop any dangling save() calls first, so nothing below gets overwritten
-  // by a restore(). restore() never throws; it's a no-op once the stack
-  // is empty.
-  for (let i = 0; i < 64; i++) ctx.restore();
-
-  ctx.resetTransform();
-
-  // Pixel clear
-  ctx.clearRect(0, 0, width, height);
-
-  // Style / state reset (mirrors browser canvas defaults)
-  ctx.fillStyle                = '#000000';
-  ctx.strokeStyle              = '#000000';
-  ctx.globalAlpha              = 1;
-  ctx.globalCompositeOperation = 'source-over';
-  ctx.lineWidth                = 1;
-  ctx.lineCap                  = 'butt';
-  ctx.lineJoin                 = 'miter';
-  ctx.miterLimit               = 10;
-  ctx.setLineDash([]);
-  ctx.lineDashOffset           = 0;
-  ctx.shadowColor              = 'rgba(0,0,0,0)';
-  ctx.shadowBlur               = 0;
-  ctx.shadowOffsetX            = 0;
-  ctx.shadowOffsetY            = 0;
-  ctx.font                     = '10px sans-serif';
-  ctx.textAlign                = 'start';
-  ctx.textBaseline             = 'alphabetic';
-  ctx.imageSmoothingEnabled    = true;
-  ctx.imageSmoothingQuality    = 'low';
-  ctx.direction                = 'inherit';
-  ctx.filter                   = 'none'; // undefined in a Chrome without it: harmless
 }
 
 // ─── Command executor (the switch) ────────────────────────────────────────────
@@ -394,7 +350,7 @@ export function createReplayer() {
     const c = cursor;
     if (!c || c.ctx !== ctx || c.commands !== commands || c.assets !== assets
         || c.width !== width || c.height !== height || limit < c.end) {
-      resetContext(ctx);
+      ctx.reset();
       cursor = { ctx, commands, assets, width, height, end: -1, executed: 0, skipped: 0, issues: [], depth: 0, state: readState(ctx, 0), prev: null };
     }
     const cur = cursor!;
