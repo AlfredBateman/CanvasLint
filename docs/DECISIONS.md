@@ -21,9 +21,10 @@ Coverage comes from enumerating `Object.getOwnPropertyNames()` of `CanvasRenderi
 
 **`CANVAS_META`** is posted once per canvas, just before its first recorded command (not at `getContext`), with: `canvasId`, `kind`, bitmap `width`/`height`, `clientWidth`/`clientHeight` (or `null` for an `OffscreenCanvas` or a detached canvas), `devicePixelRatio` and the context attributes. Sending it at the first draw keeps pages that call `getContext` but never draw from waking the worker, and it reads the size after the usual resize-for-DPR. The worker keeps the list per tab and returns it for `LIST_CANVASES`; it survives a hard reset and a worker restart (it is mirrored to `chrome.storage.session`) and is cleared on navigation. Later resizes are not tracked.
 
+**`Path2D`** (S4): the constructor (empty, SVG string, copy of another path) is wrapped with a `Proxy`, so `instanceof`, subclasses and `toString` behave as before, and so are `moveTo`, `lineTo`, `arc`, `arcTo`, `rect`, `roundRect`, `ellipse`, `bezierCurveTo`, `quadraticCurveTo`, `closePath` and `addPath`. Each path's construction is kept as a list of ops (a copy or `addPath` inlines the other path's ops at that moment), whether capture is on or not. A call that takes a path (`fill`, `stroke`, `clip`, `isPointInPath`, `isPointInStroke`) records a ref whose `data` is those ops as JSON; the ref id is stable while the path is unchanged, and a path that grew gets a new one (as an image whose `src` changed). Replay builds a new `Path2D` from the ops. A call with a non-finite number is not recorded, as the browser ignores it.
+
 **Not covered:**
 - Getters: reads such as `ctx.fillStyle` are not recorded. Neither is the getter-only `canvas`.
-- `Path2D` construction (S4)
 - Contexts inside workers, including `transferControlToOffscreen()`
 - Iframes (`all_frames: false`)
 

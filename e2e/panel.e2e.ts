@@ -142,6 +142,46 @@ test('drawImage from another canvas is listed as not replayed', async ({ context
   await expect(panel.locator('.canvas-foot__list li')).toHaveText(['#1drawImage from a canvas is not replayed']);
 });
 
+test('S4: a stroked, filled and clipped Path2D replays pixel-identically', async ({ context, baseUrl, openPanel, tabId }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  const panel = await openPanel(await tabId(page));
+  // CPU raster on both sides: GPU and CPU anti-alias edges differently (see recording.e2e.ts).
+  await panel.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext as (this: HTMLCanvasElement, type: string, attrs?: object) => unknown;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, attrs?: object) {
+      return getContext.call(this, type, { ...attrs, willReadFrequently: true });
+    } as typeof HTMLCanvasElement.prototype.getContext;
+  });
+  await panel.reload();
+  const pagePixels = await page.evaluate(() => {
+    const ctx = document.querySelector('canvas')!.getContext('2d', { willReadFrequently: true })!;
+    const a = new Path2D();
+    a.moveTo(10, 10); a.lineTo(60, 15); a.quadraticCurveTo(80, 40, 50, 60); a.bezierCurveTo(40, 80, 20, 70, 15, 50); a.closePath();
+    a.arc(120, 50, 20, 0, Math.PI * 1.5); a.arcTo(150, 10, 190, 40, 15); a.ellipse(160, 70, 25, 12, 0.3, 0, Math.PI * 2);
+    a.rect(5, 80, 30, 15); a.roundRect(40, 80, 40, 15, 5);
+    const b = new Path2D('M100 5 h 40 v 20 h -40 z');  // string form
+    const c = new Path2D(b);                            // copy
+    c.lineTo(180, 95);
+    const d = new Path2D();                             // empty, then addPath with and without a transform
+    d.addPath(a, { a: 0.5, d: 0.5, e: 100, f: 0 });
+    d.addPath(c);
+    ctx.fillStyle = '#cc0033'; ctx.fill(a, 'evenodd');
+    ctx.strokeStyle = '#0033cc'; ctx.lineWidth = 3; ctx.stroke(c);
+    ctx.fillStyle = 'rgba(0, 160, 0, 0.5)'; ctx.fill(d);
+    ctx.save(); ctx.clip(b); ctx.fillStyle = '#ffaa00'; ctx.fillRect(0, 0, 200, 100); ctx.restore();
+    ctx.isPointInPath(a, 20, 20); // read-only: recorded, not replayed
+    a.lineTo(199, 99);             // a path changed after it was used
+    ctx.stroke(a);
+    return [...ctx.getImageData(0, 0, 200, 100).data];
+  });
+  await expect(panel.locator('.command-item')).toHaveCount(15);
+  await expect(panel.locator('.stat', { hasText: 'replay warnings' })).toHaveText('replay warnings 0');
+  const replayed = await panel.locator('.replay-canvas').evaluate((c: HTMLCanvasElement) => [...c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data]);
+  const differing = pagePixels.filter((v, i) => v !== replayed[i]).length;
+  expect(pagePixels.filter((v, i) => i % 4 === 3 && v > 0).length).toBeGreaterThan(2000); // something was drawn
+  expect(differing).toBe(0);
+});
+
 test('S15: the warning count follows the replay while scrubbing frames and commands', async ({ context, baseUrl, openPanel, tabId }) => {
   const page = await openCanvasPage(context, `${baseUrl}/test.html`);
   const panel = await openPanel(await tabId(page));

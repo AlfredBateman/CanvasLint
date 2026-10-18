@@ -21,8 +21,8 @@
  * drawImage commands carry a SerializedRef; the frame's `assets` map its refId
  * to the image src URL (captured from HTMLImageElement.src at intercept time).
  * We maintain an in-memory image cache (URL → HTMLImageElement) and resolve
- * each ref before executing. On cache miss we start a load and fall through
- * to a placeholder rectangle so replay is never blocked.
+ * each ref before executing. On cache miss we start a load and skip the draw
+ * with a warning, so replay is never blocked.
  *
  * ── Performance ──────────────────────────────────────────────────────────────
  * Executing N commands is O(N), and N is one frame's commands; a forward step
@@ -33,10 +33,11 @@
  *   background worker to hold the canvas, which conflicts with the buffer model).
  *
  * ── SerializedRef handling ───────────────────────────────────────────────────
- * Complex objects (CanvasGradient, Path2D) cannot cross the port boundary.
- * For these we skip the draw call and emit a ReplayWarning.
- * Image URLs (the frame's assets) are resolved to HTMLImageElements via the
- * async cache.
+ * Objects cross the port boundary as refs. A ref's `data` (in the frame's
+ * assets) rebuilds it where it can: an image URL becomes an HTMLImageElement
+ * via the async cache, a Path2D's recorded ops a new Path2D. Gradients,
+ * patterns and ImageData have no data: the command is skipped with a warning
+ * (a style falls back to transparent).
  *
  * This file exports:
  *   createReplayer()   → replayCommands(ctx, commands, endIndex, assets)
@@ -128,6 +129,37 @@ function resolveRef(
   return null;
 }
 
+// ─── Path2D ───────────────────────────────────────────────────────────────────
+
+const isRef = (v: unknown): v is SerializedRef =>
+  typeof v === 'object' && v !== null && (v as SerializedRef).__type === 'SerializedRef';
+
+const PATH_METHODS: ReadonlySet<string> = new Set([
+  'moveTo', 'lineTo', 'arc', 'arcTo', 'rect', 'roundRect', 'ellipse', 'bezierCurveTo', 'quadraticCurveTo', 'closePath',
+]);
+
+/** A new Path2D from the ops the inject script recorded (its `data`): ['svg', d] first, then [method, ...args]. */
+function buildPath(ops: unknown): Path2D {
+  if (!Array.isArray(ops)) throw new TypeError('path data is not a list');
+  const [head] = ops;
+  const path = Array.isArray(head) && head[0] === 'svg' && typeof head[1] === 'string' ? new Path2D(head[1]) : new Path2D();
+  for (const op of ops) {
+    if (!Array.isArray(op)) continue;
+    const [method, ...args] = op;
+    if (method === 'addPath') path.addPath(buildPath(args[0]), args[1] ?? undefined);
+    else if (PATH_METHODS.has(method)) (path as unknown as Record<string, (...a: unknown[]) => void>)[method](...args);
+  }
+  return path;
+}
+
+/** The Path2D a fill/stroke/clip was given, or null (warned) when its ops did not arrive. */
+function resolvePath(ref: SerializedRef, issues: ReplayIssue[], cmdIndex: number, assets: Assets): Path2D | null {
+  const data = assets[ref.refId];
+  if (ref.originalType === 'Path2D' && data) return buildPath(JSON.parse(data)); // a bad one throws: advance() skips the command
+  issues.push({ kind: 'unresolved-ref', message: `Cannot restore ${ref.originalType} (refId: ${ref.refId.slice(0, 8)}…)`, atIndex: cmdIndex });
+  return null;
+}
+
 /**
  * Convert a serialized style value back to something ctx can use.
  * Returns a CSS color string, or a fallback if the ref is unresolvable.
@@ -184,20 +216,22 @@ function executeCommand(
     case 'strokeText':        ctx.strokeText(...cmd.args); break;
 
     case 'fill': {
-      // fill([fillRule]) or fill(path, fillRule) — Path2D ref not resolvable
-      const [first] = cmd.args as any[];
-      if (first && typeof first === 'object' && '__type' in first) {
-        // Path2D ref — skip silently (path itself was replayed via path commands)
-        ctx.fill();
-      } else {
-        ctx.fill(...(cmd.args as [] | [CanvasFillRule]));
-      }
+      const [first, rule] = cmd.args;
+      if (!isRef(first)) { ctx.fill(...(cmd.args as [] | [CanvasFillRule])); break; }
+      const path = resolvePath(first, issues, idx, assets);
+      if (!path) return false;
+      ctx.fill(path, rule);
       break;
     }
 
-    case 'stroke':
-      ctx.stroke();
+    case 'stroke': {
+      const [first] = cmd.args;
+      if (!isRef(first)) { ctx.stroke(); break; }
+      const path = resolvePath(first, issues, idx, assets);
+      if (!path) return false;
+      ctx.stroke(path);
       break;
+    }
 
     // ── drawImage (three arities) ────────────────────────────────────────
     case 'drawImage:3': {
@@ -238,12 +272,11 @@ function executeCommand(
     case 'restore': ctx.restore(); break;
 
     case 'clip': {
-      const [first] = cmd.args as any[];
-      if (first && typeof first === 'object' && '__type' in first) {
-        ctx.clip(); // ignore Path2D ref
-      } else {
-        ctx.clip(...(cmd.args as [] | [CanvasFillRule]));
-      }
+      const [first, rule] = cmd.args;
+      if (!isRef(first)) { ctx.clip(...(cmd.args as [] | [CanvasFillRule])); break; }
+      const path = resolvePath(first, issues, idx, assets);
+      if (!path) return false;
+      ctx.clip(path, rule);
       break;
     }
 

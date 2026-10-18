@@ -46,16 +46,15 @@
  * Opaque reference token for non-serialisable objects (CanvasGradient,
  * CanvasPattern, Path2D, ImageData, HTMLImageElement, etc.).
  *
- * During capture the proxy stores the live object in a WeakMap keyed by this
- * token. During replay the engine looks the token up and uses the stored object
- * directly. If the object has been GC'd (or is cross-origin) the engine treats
- * the command as a no-op and emits a `ReplayWarning`.
+ * `data` is what replay rebuilds the object from: an image's URL, a Path2D's
+ * recorded ops (JSON). Without it (gradients, patterns, ImageData, canvases) the
+ * command is skipped with a `ReplayWarning`.
  */
 export interface SerializedRef {
   readonly __type: 'SerializedRef';
   readonly refId: string; // unique in the page load
   readonly originalType: string; // e.g. "CanvasGradient" | "ImageData"
-  readonly data?: string; // e.g. image.src so DevTools can load the asset; the worker keeps it once per refId
+  readonly data?: string; // image src or Path2D ops; the worker keeps it once per refId
 }
 
 export type SerializedStyle = string | SerializedRef; // color string or gradient/pattern ref

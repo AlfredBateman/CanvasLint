@@ -4,7 +4,8 @@
  * Manifest content script, "world": "MAIN", "run_at": "document_start", so the
  * prototypes are wrapped before any page script runs. Wraps every method and
  * setter of CanvasRenderingContext2D and OffscreenCanvasRenderingContext2D, plus
- * getContext('2d') (list: docs/DECISIONS.md).
+ * getContext('2d'), the Path2D constructor and its path methods (list:
+ * docs/DECISIONS.md).
  *
  * ── Batching strategy ────────────────────────────────────────────────────────
  * Canvas apps routinely issue thousands of draw calls per second. Naive
@@ -105,6 +106,53 @@ function getCanvasId(canvas: AnyCanvas): number {
   return id;
 }
 
+// ─── Path2D ──────────────────────────────────────────────────────────────────
+
+/**
+ * How each Path2D was built, as ops replay runs on a new Path2D: [method, ...args].
+ * The string form is ['svg', d], always first; a copy, or addPath, inlines the
+ * other path's ops as they were at that moment. Kept whether or not capture is
+ * on: a path built while paused can be drawn later. Ops only grow, so their
+ * count is the path's version.
+ */
+type PathOp = [string, ...unknown[]];
+const pathOps = new WeakMap<Path2D, PathOp[]>();
+const pathJson = new WeakMap<Path2D, { length: number; json: string }>();
+const NativePath2D = Path2D;
+
+window.Path2D = new Proxy(NativePath2D, {
+  construct(target, args, newTarget) {
+    const path = Reflect.construct(target, args, newTarget) as Path2D;
+    const [src] = args;
+    pathOps.set(path, src === undefined ? [] : src instanceof NativePath2D ? [...(pathOps.get(src) ?? [])] : [['svg', String(src)]]);
+    return path;
+  },
+});
+
+const PATH_METHODS = ['moveTo', 'lineTo', 'arc', 'arcTo', 'rect', 'roundRect', 'ellipse', 'bezierCurveTo', 'quadraticCurveTo', 'closePath', 'addPath'] as const;
+for (const name of PATH_METHODS) {
+  const proto = NativePath2D.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+  const original = proto[name];
+  proto[name] = function (this: Path2D, ...args: unknown[]) {
+    const result = original.apply(this, args); // a throw (bad arguments) records nothing
+    const ops = pathOps.get(this);
+    // The browser ignores a call with a non-finite number; so does the record.
+    if (ops && !args.some((v) => typeof v === 'number' && !Number.isFinite(v))) {
+      ops.push(name === 'addPath' ? ['addPath', [...(pathOps.get(args[0] as Path2D) ?? [])], args[1]] : [name, ...args]);
+    }
+    return result;
+  };
+}
+
+/** A path's ops as JSON, re-encoded only when it has grown. */
+function pathData(path: Path2D): string | undefined {
+  const ops = pathOps.get(path);
+  if (!ops) return undefined;
+  let cached = pathJson.get(path);
+  if (!cached || cached.length !== ops.length) pathJson.set(path, cached = { length: ops.length, json: JSON.stringify(ops) });
+  return cached.json;
+}
+
 // ─── Serialized References ───────────────────────────────────────────────────
 
 /** object → its ref id and the data that id was issued for. */
@@ -116,16 +164,17 @@ let nextRef = 0;
 function getSerializedRef(obj: object): SerializedRef {
   const originalType = Object.prototype.toString.call(obj).slice(8, -1);
 
-  // Capture asset URL for replay: if the replay engine can load this URL
-  // it can reconstruct an HTMLImageElement and execute the draw correctly.
+  // What replay needs to rebuild the object: an image's URL, a path's ops.
   let data: string | undefined;
   if (obj instanceof HTMLImageElement && obj.src) {
     data = obj.src;
   } else if (obj instanceof HTMLVideoElement && obj.currentSrc) {
     data = obj.currentSrc;
+  } else if (obj instanceof NativePath2D) {
+    data = pathData(obj);
   }
 
-  // The worker keeps one data per refId, so an image whose src changed gets a new id.
+  // The worker keeps one data per refId, so an image whose src changed, or a path that grew, gets a new id.
   let entry = refRegistry.get(obj);
   if (!entry || entry.data !== data) {
     entry = { refId: `${REF_PREFIX}-${nextRef++}`, data };
