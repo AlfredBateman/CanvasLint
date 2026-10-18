@@ -95,6 +95,22 @@ Intermediate runs: 2 × 20 s each, same load, compared with the run before it. T
 | `React.memo` on the three panes | No render count changed once the selectors were fixed |
 | Pixel checkpoints for replay | Not built: context state (transform, styles, clip, current path) cannot be restored from pixels |
 
+## Panel redesign (UI pass)
+
+The panel's layout, tokens, timeline and replay pane changed (docs/UI-AUDIT.md); the replay engine, worker and inject script did not. Bench run on the previous commit and on the redesign, same machine and session, 3 × 30 s medians each (npm run bench):
+
+| Panel (bench tab) | Previous commit | Redesign, first version | Redesign, final | Table above |
+|---|---:|---:|---:|---:|
+| Page frame time with extension | 3.99 ms | 4.08 ms | 4.01 ms | 4.07 ms |
+| Panel main thread, live mode | 38 ms/s | 66 ms/s | 42 ms/s | 33 ms/s |
+| Panel main thread, pinned frame while recording | 7 ms/s | 26 ms/s | 7 ms/s | 6 ms/s |
+| Frame switch avg / p95 | 21.1 / 22.5 ms | 22.8 / 24.2 ms | 22.9 / 24.1 ms | 21.1 / 22.4 ms |
+| Command scrub step avg / p95 | 4.07 / 4.8 ms | 6.27 / 7.1 ms | **5.12 / 6.0 ms** | 3.7 / 4.5 ms |
+
+Found by bisecting with 15 s × 1 runs (one change at a time, noise about ±0.2 ms): a CSS-animated blinking recording dot cost about 20 ms/s live and 17 ms/s pinned (removed; the dot is static); a 120 ms background transition on command rows cost about 1 ms per scrub step (removed). No effect measured from: smooth instead of pixelated downscaling, the stage's dot-grid background, container-type: size on the stage, the replay-warnings list, an auto-sized readout column, font ligatures, the commands track's shading (about 0.2 ms).
+
+**Not fixed:** the scrub step is still about 26 % slower than the previous commit (5.12 vs 4.07 ms; per step main-thread task 4.1 vs 3.3 ms) and the live mode about 11 % (42 vs 38 ms/s); frame switch is +8 % (inside the 10 % band). The remaining cause was not isolated: the React work per step is the same components, so it is style, layout or paint in the new layout. Not profiled. The two dropped effects (blinking dot, row transitions) are a deliberate cost of the fix.
+
 ## Regression check
 
 Manual, not in CI: see "Bench" in `CLAUDE.md`. Compare `npm run bench` medians against the "After" columns above.

@@ -54,6 +54,18 @@ telemetry style, with honest empty states instead of placeholder content.
 | **Live capture** | ![Before, live capture](docs/screenshots/before-live.png) | ![After, live capture](docs/screenshots/after-live.png) |
 | **Scrubbed to a frame** | ![Before, scrubbed](docs/screenshots/before-scrubbed.png) | ![After, scrubbed](docs/screenshots/after-scrubbed.png) |
 
+Second pass: layout, tokens, timeline, themes (audit in [docs/UI-AUDIT.md](docs/UI-AUDIT.md)). The panel follows DevTools' dark or light theme.
+
+| | Before (dark) | After (dark) | After (light) |
+|---|---|---|---|
+| **Empty** | ![](docs/screenshots/before-empty-dark.png) | ![](docs/screenshots/after-empty-dark.png) | ![](docs/screenshots/after-empty-light.png) |
+| **Live** | ![](docs/screenshots/before-live-dark.png) | ![](docs/screenshots/after-live-dark.png) | ![](docs/screenshots/after-live-light.png) |
+| **Scrubbed** | ![](docs/screenshots/before-scrubbed-dark.png) | ![](docs/screenshots/after-scrubbed-dark.png) | ![](docs/screenshots/after-scrubbed-light.png) |
+| **Findings** | ![](docs/screenshots/before-findings-dark.png) | ![](docs/screenshots/after-findings-dark.png) | ![](docs/screenshots/after-findings-light.png) |
+| **State inspector** | ![](docs/screenshots/before-inspector-dark.png) | ![](docs/screenshots/after-inspector-dark.png) | ![](docs/screenshots/after-inspector-light.png) |
+| **Imported file** | ![](docs/screenshots/before-imported-dark.png) | ![](docs/screenshots/after-imported-dark.png) | ![](docs/screenshots/after-imported-light.png) |
+| **Error** | ![](docs/screenshots/before-error-dark.png) | ![](docs/screenshots/after-error-dark.png) | ![](docs/screenshots/after-error-light.png) |
+
 ---
 
 ## Build from source
