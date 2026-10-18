@@ -115,9 +115,6 @@ chrome.runtime.onMessage.addListener((msg: ContentConnectMessage) => {
 window.addEventListener('beforeunload', () => {
   if (!relayPort) return;
   try {
-    relayPort.postMessage({
-      type: 'PAGE_NAVIGATED',
-      payload: { tabId: 0, newUrl: location.href }, // background uses sender.tab.id
-    } satisfies ContentToWorkerMessage);
+    relayPort.postMessage({ type: 'PAGE_NAVIGATED' } satisfies ContentToWorkerMessage); // the worker uses sender.tab.id
   } catch { /* port may already be gone */ }
 });

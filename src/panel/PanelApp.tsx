@@ -134,10 +134,7 @@ export function PanelApp() {
 
   const handleHardReset = useCallback(() => {
     hardReset();
-    sendToWorker({
-      type:    'HARD_RESET',
-      payload: { tabId: chrome.devtools.inspectedWindow.tabId },
-    });
+    sendToWorker({ type: 'HARD_RESET' });
   }, [hardReset, sendToWorker]);
 
   // Tabs: ←/→ switch (wrapping), Home/End go to the first/last, focus follows.

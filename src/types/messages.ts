@@ -98,10 +98,9 @@ export interface RelayCommandBatchMessage {
   readonly payload: CommandBatch;
 }
 
-/** Sent when the content script detects a page navigation (URL change). */
+/** Sent on beforeunload by a page that has a relay port open: the tab is about to show another page. */
 export interface PageNavigatedMessage {
   readonly type: 'PAGE_NAVIGATED';
-  readonly payload: { tabId: number; newUrl: string };
 }
 
 export interface RelayCanvasMetaMessage {
@@ -185,7 +184,6 @@ export interface PauseRecordingMessage {
 /** Panel executes "Hard Reset & Resync" (PRD §5). */
 export interface HardResetMessage {
   readonly type: 'HARD_RESET';
-  readonly payload: { tabId: number };
 }
 
 /** Sent every 20 s by an open panel: each port message resets the worker's 30 s idle timer (Chrome 114+). */
