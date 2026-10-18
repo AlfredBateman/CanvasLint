@@ -26,6 +26,10 @@
  * a new worker would never see it again), are mirrored to chrome.storage.session,
  * which outlives the worker. A restarted worker reads them back and reports
  * those tabs as `interrupted` until they are reset or navigate.
+ *
+ * Canvases are kept per tab for one page load (PAGE_HELLO's `pageId`). A port
+ * that opens with another pageId is a new page: the tab is cleared, even when
+ * the worker restarted in between and never got the old page's PAGE_NAVIGATED.
  */
 
 import {
@@ -44,7 +48,8 @@ import type { RecordingStatus } from '../types/app-state';
 
 const histories  = new Map<number, History>();
 const pausedTabs = new Set<number>();
-const canvases   = new Map<number, CanvasMeta[]>();
+/** tabId → the page load being captured and its canvases, one entry per canvasId */
+const pages      = new Map<number, { pageId: string; canvases: CanvasMeta[] }>();
 /** Tabs whose history a previous worker instance held and lost. */
 const interrupted = new Set<number>();
 /** tabId → content-relay Port */
@@ -60,8 +65,8 @@ const STATE_KEY = 'capture';
 
 interface Persisted {
   /** Tabs with history, or with history a previous worker lost. */
-  tabs:     number[];
-  canvases: [tabId: number, metas: CanvasMeta[]][];
+  tabs:  number[];
+  pages: [tabId: number, page: { pageId: string; canvases: CanvasMeta[] }][];
 }
 
 /** Message handling waits for this, so a snapshot never reports a lost tab as fine. */
@@ -69,7 +74,7 @@ const booted: Promise<void> = chrome.storage.session.get(STATE_KEY)
   .then((stored) => {
     const saved = stored[STATE_KEY] as Persisted | undefined;
     for (const id of saved?.tabs ?? []) interrupted.add(id);
-    for (const [id, metas] of saved?.canvases ?? []) canvases.set(id, metas);
+    for (const [id, page] of saved?.pages ?? []) pages.set(id, page);
   })
   .catch(() => { /* nothing saved: nothing to report */ });
 
@@ -79,8 +84,8 @@ const booted: Promise<void> = chrome.storage.session.get(STATE_KEY)
  */
 function persist(): void {
   const value: Persisted = {
-    tabs:     [...new Set([...histories.keys(), ...interrupted])],
-    canvases: [...canvases],
+    tabs:  [...new Set([...histories.keys(), ...interrupted])],
+    pages: [...pages],
   };
   chrome.storage.session.set({ [STATE_KEY]: value }).catch(() => { /* best effort */ });
 }
@@ -90,7 +95,7 @@ function clearTab(tabId: number, forget = false): void {
   histories.delete(tabId);
   interrupted.delete(tabId);
   dirtyTabs.delete(tabId);
-  if (forget) canvases.delete(tabId);
+  if (forget) pages.delete(tabId);
   persist();
 }
 
@@ -123,7 +128,7 @@ function sendControl(tabId: number, cmd: ContentControlMessage['payload']['cmd']
 function answer(msg: RequestMessage): unknown {
   const { tabId } = msg.payload;
   switch (msg.type) {
-    case 'LIST_CANVASES': return canvases.get(tabId) ?? [];
+    case 'LIST_CANVASES': return pages.get(tabId)?.canvases ?? [];
     case 'LIST_FRAMES':   return histories.get(tabId)?.listFrames(msg.payload.canvasId) ?? null;
     case 'GET_FRAME':     return histories.get(tabId)?.getFrame(msg.payload.canvasId, msg.payload.frameId) ?? null;
     case 'GET_RECORDING': return histories.get(tabId)?.getRecording(msg.payload.canvasId) ?? null;
@@ -166,6 +171,15 @@ chrome.runtime.onConnect.addListener((port) => {
     if (pausedTabs.has(tabId)) sendControl(tabId, 'pause');
 
     port.onMessage.addListener((message: ContentToWorkerMessage) => void booted.then(() => {
+      if (message.type === 'PAGE_HELLO') {
+        if (pages.get(tabId)?.pageId === message.payload.pageId) return; // the same page, reconnecting
+        clearTab(tabId, true); // also drops `interrupted`: nothing of this page was lost
+        pages.set(tabId, { pageId: message.payload.pageId, canvases: [] });
+        persist();
+        postToPanels(tabId, snapshotOf(tabId));
+        return;
+      }
+
       if (message.type === 'PAGE_NAVIGATED') {
         // Old page's commands are meaningless on the new page — this tab only.
         clearTab(tabId, true);
@@ -175,7 +189,10 @@ chrome.runtime.onConnect.addListener((port) => {
 
       if (message.type === 'RELAY_CANVAS_META') {
         // Sent once per canvas; kept while paused and across HARD_RESET (the canvas still exists).
-        canvases.set(tabId, [...(canvases.get(tabId) ?? []), message.payload]);
+        const page = pages.get(tabId);
+        if (!page) return; // PAGE_HELLO comes first on every port
+        const meta = message.payload;
+        page.canvases = [...page.canvases.filter((c) => c.canvasId !== meta.canvasId), meta];
         persist();
         return;
       }

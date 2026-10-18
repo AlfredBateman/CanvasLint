@@ -25,6 +25,7 @@
  *      touch a 2D canvas never wake or hold the service worker.
  *   2. If the port drops (worker idle-killed), the next batch re-dials.
  *      connect() is synchronous and queues messages, so nothing is buffered here.
+ *      Every new port starts with PAGE_HELLO (this page load's id).
  *   3. After an extension reload this script is orphaned (chrome.runtime.id is
  *      gone, connect() throws): it unhooks itself and stays silent.
  *
@@ -45,8 +46,12 @@ import {
 
 let relayPort: chrome.runtime.Port | null = null;
 
+/** This page load's id (not crypto.randomUUID: that needs a secure context). */
+const PAGE_ID = `${performance.timeOrigin}-${Math.random()}`;
+
 function openRelayPort(): chrome.runtime.Port {
   const port = chrome.runtime.connect({ name: CONTENT_RELAY_PORT_NAME });
+  port.postMessage({ type: 'PAGE_HELLO', payload: { pageId: PAGE_ID } } satisfies ContentToWorkerMessage);
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError; // Suppress unchecked lastError warnings
     relayPort = null;

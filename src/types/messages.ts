@@ -109,7 +109,18 @@ export interface RelayCanvasMetaMessage {
   readonly payload: CanvasMeta;
 }
 
+/**
+ * First message on every relay port. `pageId` is new for every page load, so the
+ * worker tells a navigation from a reconnect even when it missed PAGE_NAVIGATED
+ * (it was restarted, and the old page's port died with it).
+ */
+export interface PageHelloMessage {
+  readonly type: 'PAGE_HELLO';
+  readonly payload: { pageId: string };
+}
+
 export type ContentToWorkerMessage =
+  | PageHelloMessage
   | RelayCommandBatchMessage
   | RelayCanvasMetaMessage
   | PageNavigatedMessage;

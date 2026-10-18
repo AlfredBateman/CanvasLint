@@ -209,3 +209,22 @@ test('worker restart while the panel is open: it reconnects and shows the notice
   await expect(panel.locator('.notice--warning')).toContainText('Capture was interrupted');
   await expect(panel.locator('.command-item')).toHaveCount(0);
 });
+
+test('worker restart, then navigation: the new page replaces the old one\'s canvases', async ({ context, baseUrl, workerState, openPanel, tabId, stopWorker }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`); // 200×100
+  await draw(page, 3);
+  await expect.poll(async () => (await workerState(page)).commandCount).toBe(3);
+  await stopWorker(); // the relay port dies with it, so the old page can't report the navigation
+  await page.goto(`${baseUrl}/big.html`); // 400×300
+  await waitForInject(page);
+  await draw(page, 2);
+
+  await expect.poll(async () => (await workerState(page)).commandCount).toBe(2);
+  const s = await workerState(page);
+  expect(s.canvases.map((c) => [c.canvasId, c.width, c.height])).toEqual([[0, 400, 300]]);
+  expect(s.interrupted).toBe(false); // the new page is capturing: nothing of it was lost
+  const panel = await openPanel(await tabId(page));
+  await expect(panel.locator('.command-item')).toHaveCount(2);
+  expect(await panel.locator('.replay-canvas').evaluate((c: HTMLCanvasElement) => [c.width, c.height])).toEqual([400, 300]);
+  await expect(panel.locator('.notice--warning')).toBeHidden();
+});
