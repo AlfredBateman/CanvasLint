@@ -19,7 +19,11 @@
  *   Engineering Trade-offs section of the PRD — we accept replay inaccuracy for
  *   these types in exchange for a JSON-serialisable command stream.
  *
- * Coverage:
+ * Capture covers every method and setter on both 2D context prototypes
+ * (docs/DECISIONS.md). The variants below are the ones replay knows; any
+ * other method arrives as { method, args } and replay reports it as unknown.
+ *
+ * Typed variants:
  *   Path construction  → beginPath, closePath, moveTo, lineTo,
  *                        bezierCurveTo, quadraticCurveTo, arc, arcTo,
  *                        ellipse, rect
@@ -38,38 +42,22 @@
 
 // ─── Supporting primitives ─────────────────────────────────────────────────
 
-/** Monotonic DOMHighResTimeStamp from performance.now() at capture time. */
-export type Timestamp = number;
-
-/**
- * 0-based ordinal position of this command within the logical capture session.
- * Persists across circular-buffer wraps (never resets) so the timeline always
- * increases monotonically.
- */
-export type CommandIndex = number;
-
 /**
  * Opaque reference token for non-serialisable objects (CanvasGradient,
  * CanvasPattern, Path2D, ImageData, HTMLImageElement, etc.).
  *
- * During capture the proxy stores the live object in a WeakMap keyed by this
- * token. During replay the engine looks the token up and uses the stored object
- * directly. If the object has been GC'd (or is cross-origin) the engine treats
- * the command as a no-op and emits a `ReplayWarning`.
+ * `data` is what replay rebuilds the object from: an image's URL, a Path2D's
+ * recorded ops (JSON). Without it (gradients, patterns, ImageData, canvases) the
+ * command is skipped with a replay warning.
  */
 export interface SerializedRef {
   readonly __type: 'SerializedRef';
-  readonly refId: string; // UUID v4
+  readonly refId: string; // unique in the page load
   readonly originalType: string; // e.g. "CanvasGradient" | "ImageData"
-  readonly data?: string; // e.g. image.src so DevTools can load the asset
+  readonly data?: string; // image src or Path2D ops; the worker keeps it once per refId
 }
 
 export type SerializedStyle = string | SerializedRef; // color string or gradient/pattern ref
-
-/** Subset of the DOMMatrix values needed for transform snapshots. */
-export interface SerializedDOMMatrix {
-  a: number; b: number; c: number; d: number; e: number; f: number;
-}
 
 // ─── Command base ──────────────────────────────────────────────────────────
 
@@ -77,15 +65,6 @@ export interface SerializedDOMMatrix {
 interface CommandBase {
   /** Discriminant — the exact method name or `set:<prop>` for property writes. */
   readonly method: string;
-  /** Capture-time performance.now() value. */
-  readonly timestamp: Timestamp;
-  /** Monotonically increasing ordinal within the current recording session. */
-  readonly index: CommandIndex;
-  /**
-   * Index of the <canvas> element on the page, to disambiguate multi-canvas
-   * documents. Derived from document.querySelectorAll('canvas').
-   */
-  readonly canvasId: number;
 }
 
 // ─── Path construction ─────────────────────────────────────────────────────
@@ -175,74 +154,42 @@ export interface SetTextBaselineCommand         extends SetterBase { method: 'se
 export interface SetGlobalCompositeOpCommand    extends SetterBase { method: 'set:globalCompositeOperation'; value: GlobalCompositeOperation }
 export interface SetImageSmoothingEnabledCommand extends SetterBase { method: 'set:imageSmoothingEnabled'; value: boolean }
 export interface SetImageSmoothingQualityCommand extends SetterBase { method: 'set:imageSmoothingQuality'; value: ImageSmoothingQuality }
+export interface SetDirectionCommand            extends SetterBase { method: 'set:direction';             value: CanvasDirection }
+export interface SetFilterCommand               extends SetterBase { method: 'set:filter';                value: string }
 
 // ─── Master union ──────────────────────────────────────────────────────────
-
-/** All intercepted path-construction commands. */
-export type PathCommand =
-  | BeginPathCommand | ClosePathCommand | MoveToCommand | LineToCommand
-  | BezierCurveToCommand | QuadraticCurveToCommand | ArcCommand | ArcToCommand
-  | EllipseCommand | RectCommand;
-
-/** All commands that terminates an open path (used by the grouping parser). */
-export type PathTerminatorCommand = FillCommand | StrokeCommand;
-
-/** All commands that rasterise pixels (path terminators + direct rect/text/image draws). */
-export type PaintCommand =
-  | PathTerminatorCommand
-  | FillRectCommand | StrokeRectCommand | ClearRectCommand
-  | FillTextCommand | StrokeTextCommand
-  | DrawImage3Command | DrawImage5Command | DrawImage9Command
-  | PutImageDataCommand;
-
-/** All property-setter commands. */
-export type SetterCommand =
-  | SetFillStyleCommand | SetStrokeStyleCommand | SetGlobalAlphaCommand
-  | SetLineWidthCommand | SetLineCapCommand | SetLineJoinCommand
-  | SetMiterLimitCommand | SetLineDashOffsetCommand | SetLineDashCommand
-  | SetShadowColorCommand | SetShadowBlurCommand
-  | SetShadowOffsetXCommand | SetShadowOffsetYCommand
-  | SetFontCommand | SetTextAlignCommand | SetTextBaselineCommand
-  | SetGlobalCompositeOpCommand | SetImageSmoothingEnabledCommand
-  | SetImageSmoothingQualityCommand;
-
-/** All intercepted transform commands. */
-export type TransformCommand_ =
-  | TranslateCommand | RotateCommand | ScaleCommand
-  | TransformCommand | SetTransformCommand | ResetTransformCommand;
-
-/** All intercepted state commands. */
-export type StateCommand = SaveCommand | RestoreCommand | ClipCommand;
 
 /**
  * The complete discriminated union of every command the proxy can emit.
  * Downstream consumers should switch on `command.method`.
  */
 export type CanvasCommand =
-  | PathCommand
-  | PaintCommand
-  | StateCommand
-  | TransformCommand_
+  // path construction
+  | BeginPathCommand | ClosePathCommand | MoveToCommand | LineToCommand
+  | BezierCurveToCommand | QuadraticCurveToCommand | ArcCommand | ArcToCommand
+  | EllipseCommand | RectCommand
+  // painting
+  | FillCommand | StrokeCommand | FillRectCommand | StrokeRectCommand | ClearRectCommand
+  | FillTextCommand | StrokeTextCommand
+  | DrawImage3Command | DrawImage5Command | DrawImage9Command | PutImageDataCommand
+  // state and transform
+  | SaveCommand | RestoreCommand | ClipCommand
+  | TranslateCommand | RotateCommand | ScaleCommand
+  | TransformCommand | SetTransformCommand | ResetTransformCommand
+  // setters (setLineDash is a method)
   | SetLineDashCommand
-  | SetterCommand;
+  | SetFillStyleCommand | SetStrokeStyleCommand | SetGlobalAlphaCommand
+  | SetLineWidthCommand | SetLineCapCommand | SetLineJoinCommand
+  | SetMiterLimitCommand | SetLineDashOffsetCommand
+  | SetShadowColorCommand | SetShadowBlurCommand
+  | SetShadowOffsetXCommand | SetShadowOffsetYCommand
+  | SetFontCommand | SetTextAlignCommand | SetTextBaselineCommand
+  | SetGlobalCompositeOpCommand | SetImageSmoothingEnabledCommand
+  | SetImageSmoothingQualityCommand | SetDirectionCommand | SetFilterCommand;
 
-/** Extract the method string literal type from a command variant. */
-export type CanvasCommandMethod = CanvasCommand['method'];
-
-// ─── Method name sets (runtime constants mirroring the union) ─────────────
-
-/** Methods that open a new path segment. Used by the grouping parser. */
-export const PATH_OPENER_METHODS = new Set<CanvasCommandMethod>(['beginPath']);
-
-/** Methods that close/rasterise a path. Used by the grouping parser. */
-export const PATH_TERMINATOR_METHODS = new Set<CanvasCommandMethod>([
-  'fill', 'stroke',
-]);
-
-/** Methods that rasterise without an explicit beginPath. */
-export const DIRECT_PAINT_METHODS = new Set<CanvasCommandMethod>([
-  'fillRect', 'strokeRect', 'clearRect',
-  'fillText', 'strokeText',
-  'drawImage:3', 'drawImage:5', 'drawImage:9',
-  'putImageData',
+/** Methods that read without changing the context or its pixels: recorded (for lint), skipped by replay. */
+export const READ_ONLY_METHODS: ReadonlySet<string> = new Set([
+  'createConicGradient', 'createImageData', 'createLinearGradient', 'createPattern',
+  'createRadialGradient', 'getContextAttributes', 'getImageData', 'getLineDash',
+  'getTransform', 'isContextLost', 'isPointInPath', 'isPointInStroke', 'measureText',
 ]);

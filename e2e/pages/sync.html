@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>CanvasLint e2e: synchronous draw at load</title>
+<canvas id="c" width="200" height="100" style="width: 100px; height: 50px"></canvas>
+<script>
+  // Runs during parsing, long before document_idle.
+  const ctx = document.getElementById('c').getContext('2d', { willReadFrequently: true });
+  ctx.fillRect(0, 0, 10, 10);
+  ctx.roundRect(0, 0, 10, 10, 2);
+  ctx.filter = 'blur(1px)';
+  ctx.letterSpacing = '2px';
+  // Read-only calls are recorded but must still return their native values.
+  window.__readOnlyOk = ctx.measureText('abc').width > 0 && ctx.getImageData(0, 0, 1, 1).data.length === 4;
+  new OffscreenCanvas(30, 20).getContext('2d').fillRect(0, 0, 1, 1);
+  // Other context types pass through.
+  window.__bitmaprendererOk = document.createElement('canvas').getContext('bitmaprenderer') instanceof ImageBitmapRenderingContext;
+</script>

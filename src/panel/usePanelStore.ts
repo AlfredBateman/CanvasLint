@@ -4,273 +4,210 @@
  * Central Zustand store for the CanvasLint DevTools panel.
  *
  * ── Why Zustand over useReducer? ─────────────────────────────────────────────
- * The panel receives high-frequency delta updates from the background worker
- * (batched at ~4 Hz but each batch can carry many blocks). Three concerns
- * drive the choice:
- *
- *   1. Selective re-renders: Zustand's subscribeWithSelector middleware lets
- *      individual components subscribe only to the slice they need (e.g. only
- *      `commandCount` for the counter badge) without re-rendering on unrelated
- *      state changes. useReducer would re-render the entire tree on every action.
- *
- *   2. Imperative access: The Port message handler (not a React component)
- *      needs to write to state via `store.getState().actions.X()`. Zustand
- *      stores are just objects — no Provider needed, no hook-in-callback
- *      gymnastics.
- *
- *   3. Devtools integration: Zustand supports Redux DevTools out of the box via
- *      the `devtools` middleware — useful during development of a DevTools extension.
+ * The panel receives live count updates from the background worker
+ * (throttled to ~4 Hz while the inspected page draws). Zustand lets each
+ * component subscribe only to the slice it needs, and lets the Port message
+ * handler (not a component) write via `getState().actions.X()`.
  *
  * ── State shape ──────────────────────────────────────────────────────────────
- * The store is split into three logical slices:
+ *   connection   — Port lifecycle
+ *   capture      — the inspected tab's capture status, mirrored from the worker
+ *   ui           — selected canvas, frame and command; the loaded frame
  *
- *   connection   — Port lifecycle and recorded tab identity
- *   capture      — Live command/block stream mirrored from the background worker
- *   ui           — User's selection, timeline cursor, replay state
- *
- * Actions are co-located with the state they mutate, using the `actions`
- * namespace convention to keep the shape flat and selector-friendly.
- *
- * ── Timeline cursor semantics ─────────────────────────────────────────────────
- * `timelineCursor` is the logical command index the user has scrubbed to.
- * null  = "show current state" (live mode — no replay active).
- * 0…N   = "replay commands 0..N onto the DevTools canvas".
- *
- * Replay is intentionally NOT triggered inside the store — the store only
- * exposes the cursor value. The replay engine in `useReplayEngine.ts` watches
- * the cursor via a Zustand selector subscription and drives the canvas.
+ * ── Cursor semantics ──────────────────────────────────────────────────────────
+ * `frameCursor`   null = live (follow the newest frame), else a frame id.
+ * `commandCursor` null = the whole frame, else replay its commands 0..N.
+ *                 Setting it in live mode pins the loaded frame.
+ * The panel holds one frame at a time (`frame`), fetched with GET_FRAME.
  */
 
 import { create } from 'zustand';
-import { subscribeWithSelector } from 'zustand/middleware';
 
-import type { RenderBlock, ContextStateSnapshot } from '../types/render-blocks';
-import type { CommandIndex }                       from '../types/canvas-commands';
-import type { ConnectionStatus, RecordingStatus, ReplayWarning } from '../types/app-state';
+import { RULES, type Finding, type Severity } from '../lint';
+import type { StateSnapshot } from './contextState';
+import type { ConnectionStatus, RecordingStatus } from '../types/app-state';
+import type { ReplayIssue } from './replayEngine';
+import type { CanvasMeta, Requests } from '../types/messages';
+import { OFFLINE_ID } from './offline';
+
+export type LoadedFrame = NonNullable<Requests['GET_FRAME']['res']>;
+export type FrameRange  = NonNullable<Requests['LIST_FRAMES']['res']>;
+
+/** What linting a frame found: how many findings, and the most severe one (the timeline marker's colour). */
+export interface FrameLint { count: number; worst: Severity }
+
+const SEVERITY_RANK: Record<Severity, number> = { info: 0, warning: 1, error: 2 };
+const RULE_SEVERITY = new Map(RULES.map((r) => [r.id, r.severity]));
+const worstOf = (findings: Finding[]): Severity =>
+  findings.reduce<Severity>((worst, f) => {
+    const s = RULE_SEVERITY.get(f.ruleId) ?? 'info';
+    return SEVERITY_RANK[s] > SEVERITY_RANK[worst] ? s : worst;
+  }, 'info');
 
 // ─── Store shape ─────────────────────────────────────────────────────────────
 
 export interface ConnectionSlice {
-  status:          ConnectionStatus;
-  inspectedTabId:  number | null;
-  lastHeartbeatAt: number | null; // performance.now() of last message received
-  errorMessage:    string | null;
+  status:       ConnectionStatus;
+  errorMessage: string | null;
 }
 
 export interface CaptureSlice {
-  /** All render blocks received from the background, in arrival order. */
-  renderBlocks:     RenderBlock[];
-  /** Total number of commands currently in the background's circular buffer. */
-  commandCount:     number;
-  /** True once the 10,000-item circular buffer has wrapped (oldest items lost). */
+  frameCount:       number;
+  /** True once the worker has evicted whole oldest frames. */
   bufferHasWrapped: boolean;
-  /** Whether CanvasLint is actively intercepting calls on the page. */
   recordingStatus:  RecordingStatus;
-  /** Warnings accumulated since last reset (stack drift, unresolved refs, etc.). */
-  warnings:         ReplayWarning[];
+  /** The worker restarted and lost this tab's earlier frames. */
+  interrupted:      boolean;
+  /** Bumped by every snapshot / count message, so even a full history (constant count) triggers a refresh. */
+  updates:          number;
+  /** Bumped by every snapshot and reset: frame ids may restart after one. */
+  epoch:            number;
+  /** Issues from the latest replay. */
+  warnings:         ReplayIssue[];
 }
 
 export interface UISlice {
-  /**
-   * The logical command index the timeline slider points to.
-   * null = live mode (no replay, show latest state).
-   */
-  timelineCursor: CommandIndex | null;
-  /** Is the replay engine currently executing? Disables the slider during replay. */
-  isReplaying:    boolean;
-  /** ID of the block the user last clicked in the block list. */
-  selectedBlockId: number | null;
-  /**
-   * Context state snapshot for the selected block.
-   * Populated by the port message handler when a block is selected.
-   * Drives the Live State Inspector panel.
-   */
-  selectedBlockState: ContextStateSnapshot | null;
+  canvases:      CanvasMeta[];
+  canvasId:      number | null;
+  frameRange:    FrameRange | null;
+  frameCursor:   number | null;
+  frame:         LoadedFrame | null;
+  commandCursor: number | null;
+  /** Lint findings of the loaded frame. */
+  findings:      Finding[];
+  /** Findings per frame id, for the frames of this canvas linted so far (the timeline markers). */
+  lintedFrames:  Record<number, FrameLint>;
+  /** Context state after the selected command (`index`) and the one before it; set by the replay. */
+  inspected:     { index: number; state: StateSnapshot; prev: StateSnapshot | null } | null;
+}
+
+/** The imported recording, if any (its data is in ./offline.ts). Not reset by hardReset: Reset is for live capture. */
+export interface OfflineSlice {
+  offline: { name: string; droppedAssets: number } | null;
 }
 
 // ─── Actions ─────────────────────────────────────────────────────────────────
 
 export interface PanelActions {
-  // Connection
-  setConnected:    (tabId: number) => void;
+  setConnected:    () => void;
   setDisconnected: () => void;
-  setConnError:    (msg: string)   => void;
+  setConnError:    (msg: string) => void;
 
-  // Capture (driven by worker messages)
   applySnapshot: (payload: {
-    renderBlocks:     RenderBlock[];
-    commandCount:     number;
+    frameCount:       number;
     bufferHasWrapped: boolean;
     recordingStatus:  RecordingStatus;
+    interrupted:      boolean;
   }) => void;
-  applyDelta: (payload: {
-    newBlocks:        RenderBlock[];
-    commandCount:     number;
-    bufferHasWrapped: boolean;
-  }) => void;
-  addWarning:          (w: ReplayWarning) => void;
-  setRecordingStatus:  (s: RecordingStatus) => void;
+  applyCount: (payload: { frameCount: number; bufferHasWrapped: boolean }) => void;
+  setRecordingStatus: (s: RecordingStatus) => void;
+  setWarnings:        (w: ReplayIssue[]) => void;
 
-  // UI
-  setTimelineCursor:   (index: CommandIndex | null) => void;
-  setIsReplaying:      (b: boolean) => void;
-  selectBlock:         (id: number, state: ContextStateSnapshot) => void;
-  clearSelection:      () => void;
+  /** Also selects the first canvas when none is selected. */
+  setCanvases:      (canvases: CanvasMeta[]) => void;
+  selectCanvas:     (canvasId: number) => void;
+  /** Shows the imported recording's canvas, or (null) goes back to the live canvases. */
+  setOffline:       (offline: OfflineSlice['offline']) => void;
+  setFrameRange:    (range: FrameRange | null) => void;
+  setFrameCursor:   (frameId: number | null) => void;
+  setFrame:         (frame: LoadedFrame | null) => void;
+  setCommandCursor: (index: number | null) => void;
+  /** `frameId` null: no frame is loaded. */
+  setFindings:      (frameId: number | null, findings: Finding[]) => void;
+  setInspected:     (inspected: UISlice['inspected']) => void;
 
-  // Hard reset — clears all capture + UI state
+  /** Clears all capture + UI state (the worker is told separately). */
   hardReset: () => void;
 }
 
-// ─── Full store type ──────────────────────────────────────────────────────────
-
-export type PanelStore = ConnectionSlice & CaptureSlice & UISlice & {
+export type PanelStore = ConnectionSlice & CaptureSlice & UISlice & OfflineSlice & {
   actions: PanelActions;
 };
 
 // ─── Initial values ───────────────────────────────────────────────────────────
 
-const INITIAL_CONNECTION: ConnectionSlice = {
-  status:          'connecting',
-  inspectedTabId:  null,
-  lastHeartbeatAt: null,
-  errorMessage:    null,
-};
-
 const INITIAL_CAPTURE: CaptureSlice = {
-  renderBlocks:     [],
-  commandCount:     0,
+  frameCount:       0,
   bufferHasWrapped: false,
   recordingStatus:  'idle',
+  interrupted:      false,
+  updates:          0,
+  epoch:            0,
   warnings:         [],
 };
 
 const INITIAL_UI: UISlice = {
-  timelineCursor:     null,
-  isReplaying:        false,
-  selectedBlockId:    null,
-  selectedBlockState: null,
+  canvases:      [],
+  canvasId:      null,
+  frameRange:    null,
+  frameCursor:   null,
+  frame:         null,
+  commandCursor: null,
+  findings:      [],
+  lintedFrames:  {},
+  inspected:     null,
 };
+
+/** What changing the selected canvas clears. */
+const NO_FRAME = (): Partial<UISlice> => ({ frameRange: null, frameCursor: null, frame: null, commandCursor: null, findings: [], lintedFrames: {}, inspected: null });
 
 // ─── Store ────────────────────────────────────────────────────────────────────
 
-export const usePanelStore = create<PanelStore>()(
-  subscribeWithSelector((set, _get) => ({
-    // Initial state
-    ...INITIAL_CONNECTION,
-    ...INITIAL_CAPTURE,
-    ...INITIAL_UI,
+export const usePanelStore = create<PanelStore>()((set) => ({
+  status:       'connecting',
+  errorMessage: null,
+  offline:      null,
+  ...INITIAL_CAPTURE,
+  ...INITIAL_UI,
 
-    actions: {
-      // ── Connection ────────────────────────────────────────────────────────
+  actions: {
+    setConnected:    () => set({ status: 'connected', errorMessage: null }),
+    setDisconnected: () => set({ status: 'disconnected' }),
+    setConnError:    (msg) => set({ status: 'error', errorMessage: msg }),
 
-      setConnected: (tabId) => set({
-        status:          'connected',
-        inspectedTabId:  tabId,
-        lastHeartbeatAt: performance.now(),
-        errorMessage:    null,
-      }),
+    applySnapshot: (payload) => set((s) => ({ ...payload, updates: s.updates + 1, epoch: s.epoch + 1 })),
+    applyCount:    (payload) => set((s) => ({ ...payload, updates: s.updates + 1 })),
+    setRecordingStatus: (recordingStatus) => set({ recordingStatus }),
+    setWarnings:        (warnings) => set({ warnings }),
 
-      setDisconnected: () => set({
-        status:          'disconnected',
-        lastHeartbeatAt: null,
-        // Retain inspectedTabId so the panel can show "was observing tab X"
-      }),
+    // Every update re-lists the canvases; keep the old array when nothing changed, so subscribers don't re-render.
+    setCanvases: (canvases) => set((s) => ({
+      canvases: JSON.stringify(canvases) === JSON.stringify(s.canvases) ? s.canvases : canvases,
+      canvasId: s.canvasId ?? canvases[0]?.canvasId ?? null,
+    })),
+    selectCanvas: (canvasId) => set({ canvasId, ...NO_FRAME() }),
+    // canvasId null: the next canvas list selects the first live canvas.
+    setOffline:   (offline) => set({ offline, canvasId: offline ? OFFLINE_ID : null, ...NO_FRAME() }),
+    setFrameRange:    (frameRange) => set({ frameRange }),
+    setFrameCursor:   (frameCursor) => set({ frameCursor, commandCursor: null }),
+    setFrame:         (frame) => set({ frame }),
+    // Selecting a command pins its frame, so live mode can't swap the frame under the selection.
+    setCommandCursor: (commandCursor) => set((s) => ({
+      commandCursor,
+      frameCursor: s.frameCursor ?? (commandCursor === null ? null : s.frame?.frame.id ?? null),
+    })),
 
-      setConnError: (msg) => set({
-        status:       'error',
-        errorMessage: msg,
-      }),
+    // The live frame is re-linted on every update: keep the old objects when nothing changed, so subscribers don't re-render.
+    setFindings: (frameId, findings) => set((s) => {
+      const same = findings.length === s.findings.length
+        && findings.every((f, i) => f.ruleId === s.findings[i].ruleId && f.frameId === s.findings[i].frameId
+          && f.message === s.findings[i].message && f.commandIndices.length === s.findings[i].commandIndices.length);
+      const counted = frameId === null || s.lintedFrames[frameId]?.count === findings.length;
+      if (same && counted) return s;
+      return {
+        findings: same ? s.findings : findings,
+        lintedFrames: counted || frameId === null ? s.lintedFrames : { ...s.lintedFrames, [frameId]: { count: findings.length, worst: worstOf(findings) } },
+      };
+    }),
 
-      // ── Capture ───────────────────────────────────────────────────────────
+    // The replay returns the same snapshot objects while nothing moved (live updates): keep the state, so the inspector doesn't re-render.
+    setInspected: (inspected) => set((s) => {
+      const o = s.inspected;
+      return o && inspected && o.index === inspected.index && o.state === inspected.state && o.prev === inspected.prev ? s : { inspected };
+    }),
 
-      /**
-       * Full snapshot received on DEVTOOLS_INIT or REQUEST_SNAPSHOT.
-       * Replaces the entire capture slice — used after reconnects.
-       */
-      applySnapshot: ({ renderBlocks, commandCount, bufferHasWrapped, recordingStatus }) =>
-        set({
-          renderBlocks,
-          commandCount,
-          bufferHasWrapped,
-          recordingStatus,
-          // Preserve warnings across reconnects (they are still relevant)
-          lastHeartbeatAt: performance.now(),
-        }),
+    hardReset: () => set((s) => ({ ...INITIAL_CAPTURE, ...INITIAL_UI, updates: s.updates + 1, epoch: s.epoch + 1 })),
+  },
+}));
 
-      /**
-       * Incremental delta received from the background every ~250 ms.
-       * Appends new blocks without touching the rest of capture state.
-       *
-       * Performance note: Zustand's set() shallowly merges — only components
-       * subscribed to `renderBlocks`, `commandCount`, or `bufferHasWrapped`
-       * will re-render. Components watching only `timelineCursor` are unaffected.
-       */
-      applyDelta: ({ newBlocks, commandCount, bufferHasWrapped }) =>
-        set((state) => ({
-          renderBlocks:     [...state.renderBlocks, ...newBlocks],
-          commandCount,
-          bufferHasWrapped,
-          lastHeartbeatAt:  performance.now(),
-        })),
-
-      addWarning: (w) =>
-        set((state) => ({ warnings: [...state.warnings, w] })),
-
-      setRecordingStatus: (s) => set({ recordingStatus: s }),
-
-      // ── UI ────────────────────────────────────────────────────────────────
-
-      /**
-       * Moves the timeline slider cursor.
-       * Setting to `null` returns to live mode (no replay).
-       * The replay engine watches this via Zustand subscription —
-       * it does NOT need to be called from inside a React component.
-       */
-      setTimelineCursor: (index) => set({ timelineCursor: index }),
-
-      setIsReplaying: (b) => set({ isReplaying: b }),
-
-      selectBlock: (id, state) => set({
-        selectedBlockId:    id,
-        selectedBlockState: state,
-      }),
-
-      clearSelection: () => set({
-        selectedBlockId:    null,
-        selectedBlockState: null,
-      }),
-
-      // ── Hard Reset ────────────────────────────────────────────────────────
-
-      /**
-       * Resets all capture and UI state to initial values.
-       * Called when the user clicks "Hard Reset & Resync" (PRD §5).
-       * The panel also sends a HARD_RESET Port message to the background
-       * to flush the worker's circular buffer — this is handled in the
-       * Port connection hook (useWorkerPort.ts), not here.
-       */
-      hardReset: () => set({
-        ...INITIAL_CAPTURE,
-        ...INITIAL_UI,
-        // Keep connection state intact — the port is still live
-      }),
-    },
-  })),
-);
-
-// ─── Typed selectors (memoisation-friendly) ───────────────────────────────────
-
-/** Use these in components instead of inline arrow functions to keep reference stability. */
-
-export const selectRenderBlocks      = (s: PanelStore) => s.renderBlocks;
-export const selectCommandCount      = (s: PanelStore) => s.commandCount;
-export const selectBufferHasWrapped  = (s: PanelStore) => s.bufferHasWrapped;
-export const selectRecordingStatus   = (s: PanelStore) => s.recordingStatus;
-export const selectWarnings          = (s: PanelStore) => s.warnings;
-export const selectConnectionStatus  = (s: PanelStore) => s.status;
-export const selectInspectedTabId    = (s: PanelStore) => s.inspectedTabId;
-export const selectTimelineCursor    = (s: PanelStore) => s.timelineCursor;
-export const selectIsReplaying       = (s: PanelStore) => s.isReplaying;
-export const selectSelectedBlockId   = (s: PanelStore) => s.selectedBlockId;
-export const selectSelectedBlockState = (s: PanelStore) => s.selectedBlockState;
-export const selectActions           = (s: PanelStore) => s.actions;
+export const selectActions = (s: PanelStore) => s.actions;

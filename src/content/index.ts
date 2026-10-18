@@ -2,12 +2,16 @@
  * CanvasLint Content Script — ISOLATED world
  *
  * Role (PRD §6): Pure passthrough relay between the MAIN-world inject script
- * and the background service worker.
+ * and the background service worker. Both are manifest content scripts at
+ * document_start (this one first), so the listener exists before any page
+ * script can draw.
  *
  * ── Batching contract ────────────────────────────────────────────────────────
- * The inject script sends one CANVAS_COMMAND_BATCH per animation frame (≤60/s).
+ * The inject script sends one CANVAS_COMMAND_BATCH per animation frame (one per
+ * display refresh, so above 60/s on faster displays), plus one per 4,096 commands.
  * This script forwards each batch to the background over a long-lived Port
  * ('content-relay') using port.postMessage — a cheap zero-handshake write.
+ * CANVAS_META (once per canvas, just before its first batch) goes the same way.
  *
  * Why Port and not chrome.runtime.sendMessage?
  *   sendMessage opens a new IPC channel, waits for a response handshake, then
@@ -18,175 +22,100 @@
  *   zero overhead beyond structured-clone of the payload.
  *
  * ── Port lifecycle ───────────────────────────────────────────────────────────
- *   1. Script starts → openRelayPort() dials background.
- *   2. If the service worker is inactive it wakes on connect (MV3 guarantee).
- *   3. If the Port disconnects (worker idle-killed after 30s inactivity),
- *      reconnect() re-dials with exponential back-off capped at 8 s.
- *   4. Messages buffered while the port is reconnecting are flushed on
- *      successful re-connect.
+ *   1. No port is opened until the first batch arrives, so pages that never
+ *      touch a 2D canvas never wake or hold the service worker.
+ *   2. If the port drops (worker idle-killed), the next batch re-dials.
+ *      connect() is synchronous and queues messages, so nothing is buffered here.
+ *      Every new port starts with PAGE_HELLO: this page load's id and its
+ *      capture state, which the worker adopts. A paused page sends no batch,
+ *      so a restarted worker asks it to dial (CONNECT) when a panel subscribes.
+ *   3. After an extension reload this script is orphaned (chrome.runtime.id is
+ *      gone, connect() throws): it unhooks itself and stays silent.
  *
  * ── Control surface ──────────────────────────────────────────────────────────
- * The content script also listens for RECORDING_STATUS messages from the
- * background and dispatches a CustomEvent on window to toggle isCapturing
- * inside the MAIN-world inject script (the only safe cross-world channel).
+ * The worker sends CONTROL (pause/resume/reset) back over the relay port. It is
+ * forwarded as a CustomEvent on window to toggle isCapturing inside the
+ * MAIN-world inject script (the only safe cross-world channel).
  */
 
 import {
   CONTENT_RELAY_PORT_NAME,
-  isPageCommandBatchMessage,
-  type RelayCommandBatchMessage,
-  type PageNavigatedMessage,
+  isPageMessage,
+  type ContentConnectMessage,
+  type ContentControlMessage,
+  type ContentToWorkerMessage,
 } from '../types/messages';
-import { createBackoff } from '../types/backoff';
 
 // ─── Port Management ─────────────────────────────────────────────────────────
 
-/** Messages buffered while the relay port is reconnecting. */
-const pendingQueue: RelayCommandBatchMessage[] = [];
-
 let relayPort: chrome.runtime.Port | null = null;
-const backoff = createBackoff();
 
-function openRelayPort(): void {
-  try {
-    relayPort = chrome.runtime.connect({ name: CONTENT_RELAY_PORT_NAME });
-    backoff.reset(); // reset back-off on success
+/** This page load's id (not crypto.randomUUID: that needs a secure context). */
+const PAGE_ID = `${performance.timeOrigin}-${Math.random()}`;
 
-    // Flush any commands that arrived while we were reconnecting
-    if (pendingQueue.length > 0) {
-      const toFlush = pendingQueue.splice(0);
-      for (const msg of toFlush) {
-        relayPort.postMessage(msg);
-      }
-    }
+/** The inject script's capture state as last set through here (CONTROL is its only switch); null before the first. */
+let paused: boolean | null = null;
 
-    relayPort.onDisconnect.addListener(() => {
-      void chrome.runtime.lastError; // Suppress unchecked lastError warnings
-      relayPort = null;
-      backoff.scheduleReconnect(openRelayPort);
-    });
-
-    // Background can push recording status through this port too
-    relayPort.onMessage.addListener((msg: { type: string; payload?: unknown }) => {
-      if (msg.type === 'RECORDING_STATUS') {
-        const status = (msg.payload as { status: string })?.status;
-        const cmd = status === 'recording' ? 'resume' : 'pause';
-        window.dispatchEvent(
-          new CustomEvent('__canvasLint:control', { detail: { cmd } })
-        );
-      }
-    });
-
-    console.debug('[CanvasLint:Content] Relay port connected.');
-  } catch (err) {
-    // Extension context might not be ready during very early page load
-    console.debug('[CanvasLint:Content] Port open failed, will retry:', err);
-    backoff.scheduleReconnect(openRelayPort);
-  }
+function openRelayPort(): chrome.runtime.Port {
+  const port = chrome.runtime.connect({ name: CONTENT_RELAY_PORT_NAME });
+  port.postMessage({ type: 'PAGE_HELLO', payload: { pageId: PAGE_ID, paused } } satisfies ContentToWorkerMessage);
+  port.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError; // Suppress unchecked lastError warnings
+    relayPort = null;
+  });
+  port.onMessage.addListener((msg: ContentControlMessage) => {
+    paused = msg.payload.cmd === 'pause';
+    window.dispatchEvent(new CustomEvent('__canvasLint:control', { detail: { cmd: msg.payload.cmd } }));
+  });
+  return port;
 }
 
-/** Send a relay batch — buffers if the port is temporarily down. */
-function sendBatch(msg: RelayCommandBatchMessage): void {
-  if (relayPort) {
-    try {
-      relayPort.postMessage(msg);
-      return;
-    } catch {
-      // Port may have died between the onDisconnect callback and here
-      relayPort = null;
-      backoff.scheduleReconnect(openRelayPort);
-    }
+/** Posts to the worker (or, without `msg`, just opens the port), opening it on first use. Returns false once orphaned. */
+function send(msg?: ContentToWorkerMessage): boolean {
+  try {
+    relayPort ??= openRelayPort();
+    if (msg) relayPort.postMessage(msg);
+    return true;
+  } catch {
+    // Port died between onDisconnect and here: drop it, the next batch re-dials.
+    relayPort = null;
+    // Orphaned by an extension reload: stop for good.
+    return chrome.runtime?.id !== undefined;
   }
-  // Buffer while reconnecting (cap at 200 batches = ~3 s of 60fps canvas)
-  if (pendingQueue.length < 200) {
-    pendingQueue.push(msg);
-  }
-  // If over the cap we silently drop — acceptable: background buffer is bounded
-  // anyway, and the PRD accepts data loss under resource pressure (§4).
 }
 
 // ─── Window Message Listener ─────────────────────────────────────────────────
 
-window.addEventListener('message', (event: MessageEvent) => {
+function onPageMessage(event: MessageEvent): void {
   // Security: only accept messages from our own frame
   if (event.source !== window) return;
 
   const data = event.data as unknown;
-  if (!isPageCommandBatchMessage(data)) return;
+  if (!isPageMessage(data)) return;
 
-  if (data.payload.length === 0) return; // nothing to relay
+  const msg: ContentToWorkerMessage = data.type === 'CANVAS_META'
+    ? { type: 'RELAY_CANVAS_META', payload: data.payload }
+    : { type: 'RELAY_COMMAND_BATCH', payload: data.payload };
+  if (!send(msg)) {
+    window.removeEventListener('message', onPageMessage);
+  }
+}
 
-  const relayMsg: RelayCommandBatchMessage = {
-    type: 'RELAY_COMMAND_BATCH',
-    payload: data.payload,
-  };
+window.addEventListener('message', onPageMessage);
 
-  sendBatch(relayMsg);
+// The worker asks for a port when a panel subscribes and this page has none.
+chrome.runtime.onMessage.addListener((msg: ContentConnectMessage) => {
+  if (msg?.type === 'CONNECT') send();
 });
 
 // ─── Navigation Detection ─────────────────────────────────────────────────────
 
 // When the page navigates the inject script is destroyed, so the new page
-// gets a fresh intercept. We notify the background so it can reset the buffer.
+// gets a fresh intercept. Tell the background to clear this tab's buffer —
+// only if we ever sent it anything.
 window.addEventListener('beforeunload', () => {
   if (!relayPort) return;
   try {
-    const nav: PageNavigatedMessage = {
-      type: 'PAGE_NAVIGATED',
-      payload: {
-        tabId: 0, // background will resolve from sender.tab.id
-        newUrl: location.href,
-      },
-    };
-    relayPort.postMessage(nav);
+    relayPort.postMessage({ type: 'PAGE_NAVIGATED' } satisfies ContentToWorkerMessage); // the worker uses sender.tab.id
   } catch { /* port may already be gone */ }
 });
-
-// ─── Proxy Injection ─────────────────────────────────────────────────────────
-
-let hasInjected = false;
-
-function injectProxyScript() {
-  if (hasInjected) return;
-  hasInjected = true;
-
-  const script = document.createElement('script');
-  script.src = chrome.runtime.getURL('inject/index.js');
-  script.onload = () => script.remove();
-  (document.head || document.documentElement).appendChild(script);
-  console.debug('[CanvasLint:Content] Detected canvas element. Proxy injected.');
-}
-
-function checkForCanvas() {
-  if (document.querySelector('canvas')) {
-    injectProxyScript();
-    return;
-  }
-
-  const observer = new MutationObserver((mutations) => {
-    for (const m of mutations) {
-      if (m.addedNodes) {
-        for (const n of Array.from(m.addedNodes)) {
-          if (n.nodeName === 'CANVAS') {
-            injectProxyScript();
-            observer.disconnect();
-            return;
-          }
-          if (n instanceof HTMLElement && n.querySelector('canvas')) {
-            injectProxyScript();
-            observer.disconnect();
-            return;
-          }
-        }
-      }
-    }
-  });
-
-  observer.observe(document.documentElement, { childList: true, subtree: true });
-}
-
-// ─── Bootstrap ───────────────────────────────────────────────────────────────
-
-openRelayPort();
-console.debug('[CanvasLint:Content] Relay initialized (Port-based batching).');
-checkForCanvas();

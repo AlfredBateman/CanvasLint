@@ -6,11 +6,12 @@ import { fileURLToPath } from 'url';
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 
 // https://vitejs.dev/config/
-export default defineConfig({
+// Source maps and the dist/ wipe are dev-only: `npm run dev` passes --mode development.
+export default defineConfig(({ mode }) => ({
   plugins: [react()],
 
   // Files in public/ are copied to dist/ as-is (no hashing)
-  // We keep manifest.json and icons here so they land in dist/ verbatim.
+  // We keep manifest.json, icons and the static popup (public/popup/index.html) here so they land in dist/ verbatim.
   publicDir: 'public',
 
   resolve: {
@@ -21,15 +22,14 @@ export default defineConfig({
 
   build: {
     outDir: 'dist',
-    emptyOutDir: true,
-    sourcemap: true,
+    emptyOutDir: mode !== 'development', // dev builds run in parallel; scripts/dev.mjs empties dist once
+    sourcemap: mode === 'development',
 
-    rollupOptions: {
+    rolldownOptions: {
       /**
        * Extension entry points:
        *  - devtools/index.html  → DevTools bootstrap page
        *  - panel/index.html     → React DevTools panel
-       *  - popup/index.html     → Browser action popup
        *  - background/index.ts  → MV3 service worker
        *  - content/index.ts     → Injected content script
        *  - inject/index.ts      → MAIN world proxy script
@@ -37,7 +37,6 @@ export default defineConfig({
       input: {
         devtools:   resolve(__dirname, 'devtools/index.html'),
         panel:      resolve(__dirname, 'panel/index.html'),
-        popup:      resolve(__dirname, 'popup/index.html'),
         background: resolve(__dirname, 'src/background/index.ts'),
       },
 
@@ -55,5 +54,5 @@ export default defineConfig({
       },
     },
   },
-});
+}));
 

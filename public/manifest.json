@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
   "name": "CanvasLint",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A visual step-by-step debugger for HTML5 Canvas 2D rendering.",
+  "minimum_chrome_version": "114",
 
   "icons": {
     "16": "assets/icon16.png",
@@ -31,21 +32,23 @@
     {
       "matches": ["<all_urls>"],
       "js": ["content/index.js"],
-      "run_at": "document_idle",
+      "run_at": "document_start",
       "all_frames": false
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["inject/index.js"],
+      "run_at": "document_start",
+      "all_frames": false,
+      "world": "MAIN"
     }
   ],
 
   "devtools_page": "devtools/index.html",
 
+  "permissions": ["storage"],
+
   "host_permissions": [
     "<all_urls>"
-  ],
-
-  "web_accessible_resources": [
-    {
-      "resources": ["assets/*", "inject/index.js"],
-      "matches": ["<all_urls>"]
-    }
   ]
 }

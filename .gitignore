@@ -10,3 +10,5 @@ lint.txt
 ts_errors.log
 ts_errors.txt
 project_structure.txt
+test-results/
+playwright-report/

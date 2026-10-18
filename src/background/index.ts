@@ -3,271 +3,342 @@
  *
  * Owns two long-lived Port families:
  *
- *   'content-relay'  — one per tab, receives RELAY_COMMAND_BATCH from the
- *                      content script and writes each command into the
- *                      circular buffer.
+ *   'content-relay'  — one per tab (top frame only), opened by the content
+ *                      script on its first batch, or when asked (CONNECT, sent
+ *                      as a one-off message when a panel subscribes to a tab
+ *                      without one). Carries PAGE_HELLO / RELAY_COMMAND_BATCH /
+ *                      PAGE_NAVIGATED in, and CONTROL (pause/resume/reset) out.
  *
- *   'devtools'       — one per open DevTools panel, receives control messages
- *                      (DEVTOOLS_INIT, START_RECORDING, HARD_RESET, …) and
- *                      pushes WORKER_BLOCKS_DELTA + RECORDING_STATUS back.
+ *   'devtools'       — one per open DevTools panel. DEVTOOLS_INIT subscribes
+ *                      the port to ONE tab; it only ever receives that tab's
+ *                      WORKER_SNAPSHOT / WORKER_COUNT / RECORDING_STATUS, and
+ *                      REPLYs to its LIST_CANVASES / LIST_FRAMES / GET_FRAME.
  *
- * ── Panel delta flush strategy ───────────────────────────────────────────────
- * Flushing on every batch would produce up to 60 Port messages/s to the panel
- * React app — causing layout thrashing.  Instead we accumulate newly-committed
- * blocks in `pendingDeltaBlocks` and drain them on a 250 ms interval (~4 Hz).
- * This is the same pattern used by Chrome DevTools' own network panel.
+ * All capture state is keyed by tabId, taken from port.sender.tab.id. Each tab's
+ * frames live in a bounded History (./history.ts).
  *
- * ── Buffer management ────────────────────────────────────────────────────────
- * The 10 000-command circular buffer is shared across all tabs for simplicity.
- * A future version could shard by tabId.
+ * ── Live count updates ───────────────────────────────────────────────────────
+ * A batch marks its tab dirty; dirty tabs are flushed to their panels at most
+ * every 250 ms (~4 Hz) as WORKER_COUNT, so a 60 fps page doesn't trigger 60
+ * React renders per second. No timer runs while nothing is drawing.
+ *
+ * ── Worker restarts ──────────────────────────────────────────────────────────
+ * History lives only in this worker's memory (docs/DECISIONS.md). The ids of
+ * tabs that have history, and every tab's CanvasMeta (sent once per canvas, so
+ * a new worker would never see it again), are mirrored to chrome.storage.session,
+ * which outlives the worker. A restarted worker reads them back and reports
+ * those tabs as `interrupted` until they are reset or navigate.
+ *
+ * Canvases are kept per tab for one page load (PAGE_HELLO's `pageId`). A port
+ * that opens with another pageId is a new page: the tab is cleared, even when
+ * the worker restarted in between and never got the old page's PAGE_NAVIGATED.
  */
 
 import {
   CONTENT_RELAY_PORT_NAME,
   type ContentToWorkerMessage,
-  type PortMessage,
-  isPanelToWorkerMessage,
-  type WorkerBlocksDeltaMessage,
-  type RecordingStatusMessage,
-  type WorkerSnapshotMessage,
+  type ContentConnectMessage,
+  type ContentControlMessage,
+  type CanvasMeta,
+  type PanelToWorkerMessage,
+  type RequestMessage,
+  type WorkerToPanelMessage,
 } from '../types/messages';
-import {
-  createCircularBuffer,
-  pushToBuffer,
-  drainBuffer,
-  resetBuffer,
-  type CircularBuffer,
-} from '../types/circular-buffer';
-import type { CanvasCommand } from '../types/canvas-commands';
-import type { RenderBlock } from '../types/render-blocks';
+import { History } from './history';
+import { checkBatch } from '../types/batch';
+import { metaOf } from '../types/recording';
 import type { RecordingStatus } from '../types/app-state';
 
-// ─── Global state ────────────────────────────────────────────────────────────
+// ─── Per-tab state ───────────────────────────────────────────────────────────
 
-let commandBuffer: CircularBuffer<CanvasCommand> = createCircularBuffer();
-let recordingStatus: RecordingStatus = 'recording';
+const histories  = new Map<number, History>();
+const pausedTabs = new Set<number>();
+/** tabId → the page load being captured and its canvases, one entry per canvasId */
+const pages      = new Map<number, { pageId: string; canvases: CanvasMeta[] }>();
+/** Tabs whose history a previous worker instance held and lost. */
+const interrupted = new Set<number>();
+/** tabId → content-relay Port */
+const relayPorts = new Map<number, chrome.runtime.Port>();
+/** DevTools panel Port → the tabId it inspects */
+const panels     = new Map<chrome.runtime.Port, number>();
 
-// Render blocks produced by the parser (stub — parser built in next phase)
-let allRenderBlocks: RenderBlock[] = [];
+/** tabId → invalid commands, batches and canvas descriptions dropped (S5) */
+const dropped    = new Map<number, number>();
+const drop = (tabId: number, n = 1) => dropped.set(tabId, (dropped.get(tabId) ?? 0) + n);
 
-// Blocks committed since the last delta flush — sent to panel on next tick
-let pendingDeltaBlocks: RenderBlock[] = [];
+// ─── What a page may send (S5) ───────────────────────────────────────────────
 
-// ─── Panel port registry ─────────────────────────────────────────────────────
+/**
+ * Method names the inject script records: the 2D context prototypes' methods and
+ * `set:` setters. The worker has the OffscreenCanvas context's prototype (the same
+ * names as in the page, checked in Chromium 156); drawFocusIfNeeded is the one
+ * name only the HTML canvas context has.
+ * ponytail: a method a later Chrome adds to the HTML context only is dropped; add it here.
+ */
+const KNOWN_METHODS: ReadonlySet<string> = (() => {
+  const names = new Set(['drawFocusIfNeeded']);
+  const proto = globalThis.OffscreenCanvasRenderingContext2D?.prototype ?? {};
+  for (const name of Object.getOwnPropertyNames(proto)) {
+    const d = Object.getOwnPropertyDescriptor(proto, name)!;
+    if (typeof d.value === 'function' && name !== 'constructor') names.add(name);
+    else if (d.set) names.add(`set:${name}`);
+  }
+  return names;
+})();
 
-/** tabId → DevTools panel Port */
-const devtoolsPorts = new Map<number, chrome.runtime.Port>();
+/** Batches per tab per second. A page sends one per animation frame, plus one per 4,096 commands. */
+const MAX_BATCHES_PER_S = 1000;
+const rates = new Map<number, { second: number; batches: number }>();
 
-function broadcastToAllPanels(msg: PortMessage): void {
-  for (const port of devtoolsPorts.values()) {
-    try { port.postMessage(msg); } catch { /* port may be stale */ }
+function overRate(tabId: number): boolean {
+  const second = Math.floor(Date.now() / 1000);
+  const r = rates.get(tabId);
+  if (!r || r.second !== second) { rates.set(tabId, { second, batches: 1 }); return false; }
+  return ++r.batches > MAX_BATCHES_PER_S;
+}
+
+const statusOf = (tabId: number): RecordingStatus => (pausedTabs.has(tabId) ? 'paused' : 'recording');
+
+// ─── Restart detection (chrome.storage.session) ──────────────────────────────
+
+const STATE_KEY = 'capture';
+
+interface Persisted {
+  /** Tabs with history, or with history a previous worker lost. */
+  tabs:  number[];
+  pages: [tabId: number, page: { pageId: string; canvases: CanvasMeta[] }][];
+}
+
+/** Message handling waits for this, so a snapshot never reports a lost tab as fine. */
+const booted: Promise<void> = chrome.storage.session.get(STATE_KEY)
+  .then((stored) => {
+    const saved = stored[STATE_KEY] as Persisted | undefined;
+    for (const id of saved?.tabs ?? []) interrupted.add(id);
+    for (const [id, page] of saved?.pages ?? []) pages.set(id, page);
+  })
+  .catch(() => { /* nothing saved: nothing to report */ });
+
+/**
+ * Called when a tab gains or loses history, or a canvas appears; not per batch.
+ * ponytail: one write per new canvas; coalesce if a page creating canvases every frame shows up.
+ */
+function persist(): void {
+  const value: Persisted = {
+    tabs:  [...new Set([...histories.keys(), ...interrupted])],
+    pages: [...pages],
+  };
+  chrome.storage.session.set({ [STATE_KEY]: value }).catch(() => { /* best effort */ });
+}
+
+/** Drops a tab's history (reset). `forget` also drops its canvases (navigation, tab closed). */
+function clearTab(tabId: number, forget = false): void {
+  histories.delete(tabId);
+  interrupted.delete(tabId);
+  dirtyTabs.delete(tabId);
+  dropped.delete(tabId);
+  if (forget) pages.delete(tabId);
+  persist();
+}
+
+function snapshotOf(tabId: number): WorkerToPanelMessage {
+  const history = histories.get(tabId);
+  return {
+    type: 'WORKER_SNAPSHOT',
+    payload: {
+      frameCount:       history?.frameCount ?? 0,
+      bufferHasWrapped: history?.evicted ?? false,
+      recordingStatus:  statusOf(tabId),
+      interrupted:      interrupted.has(tabId),
+      dropped:          dropped.get(tabId) ?? 0,
+    },
+  };
+}
+
+function post(port: chrome.runtime.Port, msg: WorkerToPanelMessage | ContentControlMessage): void {
+  try { port.postMessage(msg); } catch { /* port already gone */ }
+}
+
+function postToPanels(tabId: number, msg: WorkerToPanelMessage): void {
+  for (const [port, id] of panels) if (id === tabId) post(port, msg);
+}
+
+function sendControl(tabId: number, cmd: ContentControlMessage['payload']['cmd']): void {
+  const port = relayPorts.get(tabId);
+  if (port) post(port, { type: 'CONTROL', payload: { cmd } });
+}
+
+function answer(tabId: number, msg: RequestMessage): unknown {
+  switch (msg.type) {
+    case 'LIST_CANVASES': return pages.get(tabId)?.canvases ?? [];
+    case 'LIST_FRAMES':   return histories.get(tabId)?.listFrames(msg.payload.canvasId) ?? null;
+    case 'GET_FRAME':     return histories.get(tabId)?.getFrame(msg.payload.canvasId, msg.payload.frameId) ?? null;
+    case 'GET_RECORDING': return histories.get(tabId)?.getRecording(msg.payload.canvasId) ?? null;
   }
 }
 
-// ─── Delta flush to panel (~4 Hz) ────────────────────────────────────────────
+// ─── Throttled count updates to panels (~4 Hz) ───────────────────────────────
 
-const DELTA_FLUSH_INTERVAL_MS = 250;
+const COUNT_FLUSH_INTERVAL_MS = 250;
+const dirtyTabs = new Set<number>();
+let flushTimer: ReturnType<typeof setTimeout> | undefined;
 
-setInterval(() => {
-  if (pendingDeltaBlocks.length === 0) return;
+function markDirty(tabId: number): void {
+  dirtyTabs.add(tabId);
+  flushTimer ??= setTimeout(() => {
+    flushTimer = undefined;
+    for (const id of dirtyTabs) {
+      const history = histories.get(id);
+      if (!history) continue;
+      postToPanels(id, {
+        type: 'WORKER_COUNT',
+        payload: { frameCount: history.frameCount, bufferHasWrapped: history.evicted },
+      });
+    }
+    dirtyTabs.clear();
+  }, COUNT_FLUSH_INTERVAL_MS);
+}
 
-  const delta: WorkerBlocksDeltaMessage = {
-    type: 'WORKER_BLOCKS_DELTA',
-    payload: {
-      newBlocks:        pendingDeltaBlocks.splice(0), // drain + clear
-      commandCount:     commandBuffer.length,
-      bufferHasWrapped: commandBuffer.hasWrapped,
-    },
-  };
-
-  broadcastToAllPanels(delta);
-}, DELTA_FLUSH_INTERVAL_MS);
-
-// ─── Channel B: content-relay Port ───────────────────────────────────────────
+// ─── Ports ───────────────────────────────────────────────────────────────────
 
 chrome.runtime.onConnect.addListener((port) => {
 
-  // ── Channel B: content script relay ─────────────────────────────────────
+  // ── Content script relay ───────────────────────────────────────────────
   if (port.name === CONTENT_RELAY_PORT_NAME) {
-    port.onMessage.addListener((message: ContentToWorkerMessage) => {
-      if (recordingStatus !== 'recording') return;
+    const tabId = port.sender?.tab?.id;
+    if (tabId === undefined) { port.disconnect(); return; }
 
-      let commands: CanvasCommand[] = [];
+    relayPorts.set(tabId, port);
 
-      if (message.type === 'RELAY_COMMAND_BATCH') {
-        commands = message.payload;
-      } else if (message.type === 'RELAY_COMMAND') {
-        // Legacy single-command path (kept for hot-reload safety during dev)
-        commands = [message.payload];
-      } else if (message.type === 'PAGE_NAVIGATED') {
-        // Page reload — reset the buffer so old commands don't pollute new page
-        handleHardReset(port.sender?.tab?.id ?? null);
-        return;
-      }
-
-      // Push every command in the batch into the ring buffer (O(n) but n≤500)
-      for (const cmd of commands) {
-        commandBuffer = pushToBuffer(commandBuffer, cmd);
-        // TODO (Phase 4): feed cmd into BlockParser → accumulate pendingDeltaBlocks
-      }
-
-      // Notify content script if buffer wrap occurred so it can surface a warning
-      if (commandBuffer.hasWrapped) {
-        try {
-          port.postMessage({ type: 'BUFFER_WRAPPED' });
-        } catch { /* port might be gone */ }
-      }
-    });
+    port.onMessage.addListener((message: ContentToWorkerMessage) => void booted.then(() => {
+      try { onRelayMessage(tabId, message); } catch (err) { drop(tabId); console.warn('[CanvasLint] dropped a relay message', err); }
+    }));
 
     port.onDisconnect.addListener(() => {
       void chrome.runtime.lastError;
-      // Content port disconnected (tab closed / navigation). No cleanup needed
-      // since we don't track content ports by tabId (a new one will open on next page).
-      console.debug('[CanvasLint:Worker] Content relay port disconnected.');
+      if (relayPorts.get(tabId) === port) relayPorts.delete(tabId);
     });
-
-    return; // handled
+    return;
   }
 
-  // ── Channel C: DevTools panel ────────────────────────────────────────────
+  // ── DevTools panel ───────────────────────────────────────────────────────
   if (port.name === 'devtools') {
-    let panelTabId: number | null = null;
-
-    port.onMessage.addListener((message: PortMessage) => {
-      // REQUEST_COMMAND_SLICE is a standalone message type, not part of PanelToWorkerMessage union
-      if ((message as any).type === 'REQUEST_COMMAND_SLICE') {
-        const { startLogical, endLogical } = (message as any).payload as { startLogical: number; endLogical: number };
-        const allCommands = drainBuffer(commandBuffer);
-        const commands: CanvasCommand[] = [];
-        for (let i = startLogical; i <= endLogical; i++) {
-          const cmd = allCommands[i];
-          if (cmd) commands.push(cmd);
-        }
-        try {
-          port.postMessage({
-            type: 'COMMAND_SLICE',
-            payload: { commands, startLogical, endLogical },
-          });
-        } catch { /* stale port */ }
-        return;
-      }
-
-      if (!isPanelToWorkerMessage(message)) return;
-
-      switch (message.type) {
-
-        case 'DEVTOOLS_INIT': {
-          panelTabId = message.payload.tabId;
-          devtoolsPorts.set(panelTabId, port);
-          console.debug(`[CanvasLint:Worker] Panel connected for tab ${panelTabId}`);
-
-          // Send full snapshot so the panel can hydrate immediately
-          const snapshot: WorkerSnapshotMessage = {
-            type: 'WORKER_SNAPSHOT',
-            payload: {
-              renderBlocks:     allRenderBlocks,
-              commandCount:     commandBuffer.length,
-              bufferHasWrapped: commandBuffer.hasWrapped,
-              recordingStatus,
-            },
-          };
-          try { port.postMessage(snapshot); } catch { /* race on first connect */ }
-          break;
-        }
-
-        case 'REQUEST_SNAPSHOT': {
-          const snapshot: WorkerSnapshotMessage = {
-            type: 'WORKER_SNAPSHOT',
-            payload: {
-              renderBlocks:     allRenderBlocks,
-              commandCount:     commandBuffer.length,
-              bufferHasWrapped: commandBuffer.hasWrapped,
-              recordingStatus,
-            },
-          };
-          try { port.postMessage(snapshot); } catch { /* stale port */ }
-          break;
-        }
-
-        case 'START_RECORDING':
-          recordingStatus = 'recording';
-          broadcastRecordingStatus();
-          broadcastControlToContent('resume');
-          break;
-
-        case 'PAUSE_RECORDING':
-          recordingStatus = 'paused';
-          broadcastRecordingStatus();
-          broadcastControlToContent('pause');
-          break;
-
-        case 'HARD_RESET':
-          handleHardReset(panelTabId);
-          break;
-
-        default:
-          console.warn('[CanvasLint:Worker] Unhandled panel message:', (message as any).type);
-      }
-    });
+    port.onMessage.addListener((message: PanelToWorkerMessage) => void booted.then(() => onPanelMessage(port, message)));
 
     port.onDisconnect.addListener(() => {
       void chrome.runtime.lastError;
-      if (panelTabId !== null) {
-        devtoolsPorts.delete(panelTabId);
-        console.debug(`[CanvasLint:Worker] Panel disconnected for tab ${panelTabId}`);
-      }
+      panels.delete(port);
     });
   }
 });
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-function handleHardReset(tabId: number | null): void {
-  commandBuffer   = resetBuffer(commandBuffer);
-  allRenderBlocks = [];
-  pendingDeltaBlocks = [];
-  recordingStatus = 'recording';
-
-  console.debug(`[CanvasLint:Worker] Hard reset (tab ${tabId})`);
-
-  // Notify panel
-  const snapshot: WorkerSnapshotMessage = {
-    type: 'WORKER_SNAPSHOT',
-    payload: {
-      renderBlocks:     [],
-      commandCount:     0,
-      bufferHasWrapped: false,
-      recordingStatus,
-    },
-  };
-  broadcastToAllPanels(snapshot);
-  broadcastControlToContent('reset');
-}
-
-function broadcastRecordingStatus(): void {
-  const msg: RecordingStatusMessage = {
-    type: 'RECORDING_STATUS',
-    payload: { status: recordingStatus },
-  };
-  broadcastToAllPanels(msg);
-}
-
 /**
- * Sends a control command to all content-relay ports.
- * We cannot directly reach them by tabId without tracking, so we use
- * chrome.tabs.sendMessage which reaches the isolated-world content script.
- * The content script then dispatches a CustomEvent into the MAIN world.
+ * PAGE_HELLO comes from the content script. Batches and CANVAS_META come from the
+ * page through it, and any script on the page can post them: they are checked here.
  */
-function broadcastControlToContent(status: 'pause' | 'resume' | 'reset'): void {
-  // Map control word back to RecordingStatus-compatible string for the content script
-  const recordingMsg = status === 'resume' ? 'recording' : status === 'pause' ? 'paused' : 'idle';
-  chrome.tabs.query({}, (tabs) => {
-    for (const tab of tabs) {
-      if (tab.id == null) continue;
-      chrome.tabs.sendMessage(tab.id, { type: 'RECORDING_STATUS', payload: { status: recordingMsg } }, () => {
-        // Explicitly reading lastError suppresses the unchecked warning if the tab is cached/dead
-        void chrome.runtime.lastError;
-      });
+function onRelayMessage(tabId: number, message: ContentToWorkerMessage): void {
+  if (message.type === 'PAGE_HELLO') {
+    const { pageId, paused } = message.payload;
+    // The page is the source of truth for its capture state; a page never told yet takes the tab's.
+    if (paused === null) {
+      if (pausedTabs.has(tabId)) sendControl(tabId, 'pause');
+    } else if (paused !== pausedTabs.has(tabId)) {
+      if (paused) pausedTabs.add(tabId); else pausedTabs.delete(tabId);
+      postToPanels(tabId, { type: 'RECORDING_STATUS', payload: { status: statusOf(tabId) } });
     }
-  });
+    if (pages.get(tabId)?.pageId === pageId) return; // the same page, reconnecting
+    clearTab(tabId, true); // also drops `interrupted`: nothing of this page was lost
+    pages.set(tabId, { pageId, canvases: [] });
+    persist();
+    postToPanels(tabId, snapshotOf(tabId));
+    return;
+  }
+
+  if (message.type === 'PAGE_NAVIGATED') {
+    // Old page's commands are meaningless on the new page — this tab only.
+    clearTab(tabId, true);
+    postToPanels(tabId, snapshotOf(tabId));
+    return;
+  }
+
+  if (message.type === 'RELAY_CANVAS_META') {
+    // Sent once per canvas; kept while paused and across HARD_RESET (the canvas still exists).
+    const page = pages.get(tabId);
+    if (!page) return; // PAGE_HELLO comes first on every port
+    let meta: CanvasMeta;
+    try { meta = metaOf(message.payload); } catch { drop(tabId); return; } // e.g. a forged 10⁹-pixel canvas
+    page.canvases = [...page.canvases.filter((c) => c.canvasId !== meta.canvasId), meta];
+    persist();
+    return;
+  }
+
+  // Batches already in flight when Pause was clicked
+  if (pausedTabs.has(tabId)) return;
+
+  const batch = overRate(tabId) ? null : checkBatch(message.payload, KNOWN_METHODS);
+  if (!batch) { drop(tabId); return; }
+  if (batch.dropped) drop(tabId, batch.dropped);
+  if (batch.chunks.size === 0) return;
+
+  let history = histories.get(tabId);
+  if (!history) {
+    histories.set(tabId, history = new History());
+    persist();
+  }
+  history.push(batch);
+  markDirty(tabId);
 }
+
+function onPanelMessage(port: chrome.runtime.Port, message: PanelToWorkerMessage): void {
+  if (message.type === 'DEVTOOLS_INIT') {
+    const { tabId } = message.payload;
+    panels.set(port, tabId);
+    post(port, snapshotOf(tabId));
+    // No port to the page (e.g. a paused page after a restart): ask it to dial, so it reports its state and CONTROL can reach it.
+    if (!relayPorts.has(tabId)) {
+      chrome.tabs.sendMessage(tabId, { type: 'CONNECT' } satisfies ContentConnectMessage).catch(() => { /* no content script there */ });
+    }
+    return;
+  }
+
+  const tabId = panels.get(port);
+  if (tabId === undefined) return; // not subscribed yet
+
+  switch (message.type) {
+    case 'PING':
+      break; // arriving at all is the point: it resets the idle timer
+
+    case 'LIST_CANVASES':
+    case 'LIST_FRAMES':
+    case 'GET_FRAME':
+    case 'GET_RECORDING':
+      post(port, { type: 'REPLY', id: message.id, payload: answer(tabId, message) });
+      break;
+
+    case 'START_RECORDING':
+      pausedTabs.delete(tabId);
+      postToPanels(tabId, { type: 'RECORDING_STATUS', payload: { status: 'recording' } });
+      sendControl(tabId, 'resume');
+      break;
+
+    case 'PAUSE_RECORDING':
+      pausedTabs.add(tabId);
+      postToPanels(tabId, { type: 'RECORDING_STATUS', payload: { status: 'paused' } });
+      sendControl(tabId, 'pause');
+      break;
+
+    case 'HARD_RESET':
+      // Clears and keeps (or resumes) capturing: reset is not a stop.
+      clearTab(tabId);
+      pausedTabs.delete(tabId);
+      postToPanels(tabId, snapshotOf(tabId));
+      sendControl(tabId, 'reset');
+      break;
+  }
+}
+
+// Closed tabs never navigate, so their history would otherwise stay until the worker stops.
+chrome.tabs.onRemoved.addListener((tabId) => void booted.then(() => {
+  clearTab(tabId, true);
+  pausedTabs.delete(tabId);
+  rates.delete(tabId);
+}));
