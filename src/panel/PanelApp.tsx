@@ -1,14 +1,14 @@
 /**
  * PanelApp.tsx — assembles the full panel layout.
  *
- * Layout (CSS grid rows):
- *   Row 1: PanelHeader
- *   Row 2: "capture was interrupted" notice (only when the worker lost history)
- *   Row 3: TimelineSlider (frames of the selected canvas)
- *   Row 4: [canvas + CommandList | ReplayCanvas]
+ * Layout, top to bottom:
+ *   PanelHeader (status, canvas picker, frame counter, export/import)
+ *   notices (offline file, file error, lost history, lost link), only when there is one
+ *   TimelineSlider (frames and commands)
+ *   [CommandList | ReplayCanvas | Findings and State tabs], the columns resizable
  */
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useWorkerPort, type Request } from './useWorkerPort';
 import { OFFLINE_ID, setOffline, withOffline } from './offline';
 import { buildRecording, encodeRecording, readRecording, recordingFileName, RecordingError } from '../types/recording';
@@ -21,6 +21,22 @@ import { CommandList }    from './components/CommandList';
 import { FindingsList }   from './components/FindingsList';
 import { ReplayCanvas }   from './components/ReplayCanvas';
 import { StateInspector } from './components/StateInspector';
+import { Splitter }       from './components/Splitter';
+
+/** Column widths in px: the left and right columns; the middle takes the rest. */
+const COLS_KEY = 'canvaslint.columns';
+const DEFAULT_COLS = { l: 260, r: 300 };
+const MIN = { l: 180, c: 280, r: 240 };
+
+function readCols(): { l: number; r: number } {
+  try {
+    const v = JSON.parse(localStorage.getItem(COLS_KEY) ?? 'null');
+    if (Number.isFinite(v?.l) && Number.isFinite(v?.r)) return { l: v.l, r: v.r };
+  } catch { /* no storage: use the defaults */ }
+  return DEFAULT_COLS;
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), Math.max(lo, hi));
 
 /** Runs useFrames and useFindings in their own component: they subscribe to every count update, which must not re-render the panel. */
 function FrameSync({ request }: { request: Request }) {
@@ -39,6 +55,17 @@ export function PanelApp() {
   const { sendToWorker, request: workerRequest } = useWorkerPort();
   const request = useMemo(() => withOffline(workerRequest), [workerRequest]);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<'export' | 'import' | null>(null);
+  const [cols, setCols] = useState(readCols);
+  const [mainWidth, setMainWidth] = useState(0);
+  const mainRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const el = mainRef.current!;
+    const observer = new ResizeObserver(() => setMainWidth(el.clientWidth));
+    observer.observe(el);
+    setMainWidth(el.clientWidth);
+    return () => observer.disconnect();
+  }, []);
   const offline   = usePanelStore((s) => s.offline);
   const canvasId  = usePanelStore((s) => s.canvasId);
   const canExport = usePanelStore((s) => s.canvasId !== null && s.canvasId !== OFFLINE_ID && s.frameRange !== null);
@@ -46,6 +73,7 @@ export function PanelApp() {
   const handleExport = useCallback(async () => {
     const { canvasId: id, canvases } = usePanelStore.getState();
     const meta = canvases.find((c) => c.canvasId === id);
+    setBusy('export');
     try {
       const got = meta && await workerRequest('GET_RECORDING', { tabId: chrome.devtools.inspectedWindow.tabId, canvasId: meta.canvasId });
       if (!got) { setFileError('Nothing to export: the canvas has no frames left.'); return; }
@@ -53,10 +81,13 @@ export function PanelApp() {
       setFileError(null);
     } catch (err) {
       setFileError(`Export failed: ${(err as Error).message}`);
+    } finally {
+      setBusy(null);
     }
   }, [workerRequest]);
 
   const handleImport = useCallback(async (file: File) => {
+    setBusy('import');
     try {
       const { recording, droppedAssets } = await readRecording(file);
       setOffline(recording);
@@ -64,6 +95,8 @@ export function PanelApp() {
       setFileError(null);
     } catch (err) {
       setFileError(err instanceof RecordingError ? err.message : `Could not read the file: ${(err as Error).message}`);
+    } finally {
+      setBusy(null);
     }
   }, []);
 
@@ -81,7 +114,8 @@ export function PanelApp() {
   const interrupted       = usePanelStore((s) => s.interrupted);
   const commandCount      = usePanelStore((s) => s.frame?.frame.commands.length ?? 0);
   const findingCount      = usePanelStore((s) => s.findings.length);
-  const [tab, setTab]     = useState<'commands' | 'findings' | 'state'>('commands');
+  const [tab, setTab]     = useState<'findings' | 'state'>('findings');
+  const errorMessage      = usePanelStore((s) => s.errorMessage);
   const { hardReset } = usePanelStore(selectActions);
 
   const handleToggleRecording = useCallback(() => {
@@ -100,52 +134,94 @@ export function PanelApp() {
     });
   }, [hardReset, sendToWorker]);
 
+  // Effective widths: the saved ones, kept inside the minimums for the room there is.
+  const room = mainWidth - 2; // the two 1px splitters
+  const l = mainWidth ? clamp(cols.l, MIN.l, room - MIN.c - MIN.r) : cols.l;
+  const r = mainWidth ? clamp(cols.r, MIN.r, room - MIN.c - l) : cols.r;
+  const resize = (side: 'l' | 'r') => (px: number) => setCols((c) => {
+    const next = { ...c, [side]: px };
+    try { localStorage.setItem(COLS_KEY, JSON.stringify(next)); } catch { /* not persisted */ }
+    return next;
+  });
+
   return (
     <div className="panel-root" data-connection={connectionStatus}>
       <FrameSync request={request} />
 
-      {/* Row 1 — Header */}
       <PanelHeader
         warningCount={warningCount}
-        recording={recordingStatus === 'recording'}
+        recordingStatus={recordingStatus}
         onToggleRecording={handleToggleRecording}
         onHardReset={handleHardReset}
         connectionStatus={connectionStatus}
         bufferHasWrapped={bufferHasWrapped}
         onExport={handleExport}
-        canExport={canExport}
+        canExport={canExport && busy === null}
         onImport={handleImport}
+        busy={busy}
       />
 
-      {/* Row 2a — the selected canvas is an imported file */}
+      {/* The selected canvas is an imported file */}
       {offline && canvasId === OFFLINE_ID ? (
         <div className="notice notice--offline" role="status">
-          OFFLINE: showing the recording in "{offline.name}", not the inspected page. Live capture continues
-          separately.{offline.droppedAssets > 0 ? ` ${offline.droppedAssets} image URL(s) in the file are not loaded (only inline images are), so those draws replay as warnings.` : ''}{' '}
+          <span className="notice__tag label">offline</span>
+          <span className="notice__text">
+            Showing the recording in "{offline.name}", not the inspected page. Live capture continues
+            separately.{offline.droppedAssets > 0 ? ` ${offline.droppedAssets} image URL(s) in the file are not loaded (only inline images are), so those draws replay as warnings.` : ''}
+          </span>
           <button className="btn" onClick={handleBackToLive}>Back to live</button>
         </div>
       ) : null}
-      {fileError ? <div className="notice" role="alert">{fileError}</div> : null}
-
-      {/* Row 2 — lost history */}
-      {interrupted ? (
-        <div className="notice" role="status">
-          Capture was interrupted: Chrome stopped the extension's background worker and the frames
-          recorded before that are gone. New frames are captured as usual. Reload the page to record
-          it from the start; Reset dismisses this notice.
+      {fileError ? (
+        <div className="notice notice--error" role="alert">
+          <span className="notice__tag label">error</span>
+          <span className="notice__text">{fileError}</span>
+          <button className="btn btn--quiet" onClick={() => setFileError(null)}>Dismiss</button>
         </div>
       ) : null}
 
-      {/* Row 3 — Frame scrubber */}
+      {/* Lost history */}
+      {interrupted ? (
+        <div className="notice notice--warning" role="status">
+          <span className="notice__tag label">history lost</span>
+          <span className="notice__text">
+            Capture was interrupted: Chrome stopped the extension's background worker and the frames
+            recorded before that are gone. New frames are captured as usual. Reload the page to record it from the start; Reset
+            dismisses this notice.
+          </span>
+        </div>
+      ) : null}
+
+      {/* Lost link: it reconnects by itself */}
+      {connectionStatus === 'disconnected' || connectionStatus === 'error' ? (
+        <div className="notice notice--error" role="status">
+          <span className="notice__tag label">{connectionStatus === 'error' ? 'link error' : 'disconnected'}</span>
+          <span className="notice__text">
+            The panel lost its link to the extension's background worker and is retrying. Recording
+            controls are off until it is back.{errorMessage ? ` ${errorMessage}` : ''}
+          </span>
+        </div>
+      ) : null}
+
       <TimelineSlider />
 
-      {/* Row 4 — main content */}
-      <main className="panel-main">
-        <section className="pane" aria-label="Frame commands">
+      <main className="panel-main" ref={mainRef} style={{ '--col-l': `${l}px`, '--col-r': `${r}px` } as React.CSSProperties}>
+        <section className="pane pane--commands" aria-label="Frame commands">
+          <div className="pane__header">
+            <h2 className="pane__title">Commands</h2>
+            <span className="pane__meta">{commandCount}</span>
+          </div>
+          <div className="pane__body"><CommandList /></div>
+        </section>
+
+        <Splitter label="Resize command list" value={l} min={MIN.l} max={room - MIN.c - r} dir={1} onChange={resize('l')} />
+
+        <ReplayCanvas />
+
+        <Splitter label="Resize inspector" value={r} min={MIN.r} max={room - MIN.c - l} dir={-1} onChange={resize('r')} />
+
+        <section className="pane pane--inspector" aria-label="Inspector">
           <div className="pane__header pane__tabs" role="tablist">
-            <button role="tab" aria-selected={tab === 'commands'} className="pane__tab" onClick={() => setTab('commands')}>
-              Commands <span className="pane__meta">{commandCount}</span>
-            </button>
             <button role="tab" aria-selected={tab === 'findings'} className="pane__tab" onClick={() => setTab('findings')}>
               Findings <span className="pane__count">{findingCount}</span>
             </button>
@@ -153,15 +229,9 @@ export function PanelApp() {
               State
             </button>
           </div>
-          {/* Commands and findings stay mounted: switching tabs keeps the command list's scroll position. The inspector re-renders on every replay, so it mounts only while shown. */}
-          <div className="pane__body" role="tabpanel" hidden={tab !== 'commands'}><CommandList /></div>
+          {/* Findings stay mounted. The inspector re-renders on every replay, so it mounts only while shown. */}
           <div className="pane__body" role="tabpanel" hidden={tab !== 'findings'}><FindingsList /></div>
           <div className="pane__body" role="tabpanel" hidden={tab !== 'state'}>{tab === 'state' && <StateInspector />}</div>
-        </section>
-
-        <section className="pane" aria-label="Replay canvas">
-          <div className="pane__header">Replay canvas</div>
-          <ReplayCanvas />
         </section>
       </main>
     </div>

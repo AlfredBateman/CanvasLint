@@ -17,14 +17,14 @@ test('findings: tab, header count, click selects the command, timeline marker, h
   const page = await openCanvasPage(context, `${baseUrl}/test.html`);
   const panel = await openPanel(await tabId(page));
   await drawFrames(page, ['leak', 'clean']);
-  await expect(panel.locator('.timeline-bar__total')).toHaveText('/ 0002 frm');
+  await expect(panel.locator('.frame-counter__total')).toHaveText('/ 0002 frm');
 
   const count = panel.locator('.stat', { hasText: 'findings' });
   const findings = panel.getByRole('tabpanel').filter({ has: panel.locator('.findings') });
   await panel.getByRole('tab', { name: /Findings/ }).click();
 
   // Live: the newest frame is clean. Say so, and say which rules ran.
-  await expect(count).toHaveText('findings 0');
+  await expect(count).toHaveText('lint findings 0');
   await expect(findings).toContainText('No issues found in this frame');
   await expect(findings).toContainText('Rules run: L001 bitmap-dpr-mismatch, L002 redundant-state-set, L003 unbalanced-save-restore');
   await expect(findings).toContainText('L007 static-redraw (heuristic)');
@@ -32,17 +32,18 @@ test('findings: tab, header count, click selects the command, timeline marker, h
 
   // Frame 1 leaks a save().
   await panel.getByLabel(/^Timeline/).press('Home');
-  await expect(count).toHaveText('findings 1');
+  await expect(count).toHaveText('lint findings 1');
   await expect(findings.getByRole('region', { name: 'Errors' })).toContainText('L003 unbalanced-save-restore');
   await expect(findings).toContainText('Not run: L007 (there is no previous frame)');
   await expect(findings.getByRole('link', { name: 'docs' })).toHaveAttribute('href', /developer\.mozilla\.org/);
   await expect(panel.locator('.timeline-mark')).toHaveCount(1);
+  await expect(panel.locator('.timeline-mark')).toHaveClass(/timeline-mark--error/); // the marker carries its worst severity
+  await expect(panel.locator('.tl__flag')).toHaveText('0001');                      // and the playhead its position
 
   // Clicking the finding selects its first command (the save, index 0) and replays up to it.
   await expect(panel.locator('.timeline-bar__command')).toHaveText('2 / 2');
   await findings.locator('.finding__body').click();
   await expect(panel.locator('.timeline-bar__command')).toHaveText('1 / 2');
-  await panel.getByRole('tab', { name: /Commands/ }).click();
   await expect(panel.locator('.command-item--selected .command-item__index')).toHaveText('000');
 });
 
@@ -59,10 +60,10 @@ test('state inspector: live context state at the selected command, diffed agains
     ctx.rotate(Math.PI / 2);       // 5
     ctx.fillRect(0, 0, 1, 1);      // 6
   });
-  await expect(panel.locator('.timeline-bar__total')).toHaveText('/ 0001 frm');
+  await expect(panel.locator('.frame-counter__total')).toHaveText('/ 0001 frm');
 
   const row = (key: string) => panel.locator(`.state-row[data-key="${key}"]`);
-  const pick = async (i: number) => { await panel.getByRole('tab', { name: /Commands/ }).click(); await panel.locator('.command-item').nth(i).click(); await panel.getByRole('tab', { name: 'State' }).click(); };
+  const pick = async (i: number) => { await panel.locator('.command-item').nth(i).click(); await panel.getByRole('tab', { name: 'State' }).click(); };
 
   await pick(1);
   await expect(panel.locator('.inspector__head')).toHaveText('After #1 set:fillStyle');
@@ -100,6 +101,6 @@ test('findings: L001 from the real canvas metadata on a 2x display', async ({ co
   const warnings = panel.getByRole('region', { name: 'Warnings' });
   await expect(warnings).toContainText('L001 bitmap-dpr-mismatch');
   await expect(warnings).toContainText('Bitmap is 200×100 but the canvas is shown at 200×100 CSS px at ×2');
-  await expect(panel.locator('.stat', { hasText: 'findings' })).toHaveText('findings 1');
+  await expect(panel.locator('.stat', { hasText: 'findings' })).toHaveText('lint findings 1');
   await expect(warnings.locator('.finding__body')).toBeDisabled(); // canvas-level: no command to select
 });

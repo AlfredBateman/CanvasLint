@@ -23,7 +23,7 @@
 
 import { create } from 'zustand';
 
-import type { Finding } from '../lint';
+import { RULES, type Finding, type Severity } from '../lint';
 import type { StateSnapshot } from './contextState';
 import type { ConnectionStatus, RecordingStatus, ReplayWarning } from '../types/app-state';
 import type { CanvasMeta, Requests } from '../types/messages';
@@ -31,6 +31,17 @@ import { OFFLINE_ID } from './offline';
 
 export type LoadedFrame = NonNullable<Requests['GET_FRAME']['res']>;
 export type FrameRange  = NonNullable<Requests['LIST_FRAMES']['res']>;
+
+/** What linting a frame found: how many findings, and the most severe one (the timeline marker's colour). */
+export interface FrameLint { count: number; worst: Severity }
+
+const SEVERITY_RANK: Record<Severity, number> = { info: 0, warning: 1, error: 2 };
+const RULE_SEVERITY = new Map(RULES.map((r) => [r.id, r.severity]));
+const worstOf = (findings: Finding[]): Severity =>
+  findings.reduce<Severity>((worst, f) => {
+    const s = RULE_SEVERITY.get(f.ruleId) ?? 'info';
+    return SEVERITY_RANK[s] > SEVERITY_RANK[worst] ? s : worst;
+  }, 'info');
 
 // ─── Store shape ─────────────────────────────────────────────────────────────
 
@@ -63,8 +74,8 @@ export interface UISlice {
   commandCursor: number | null;
   /** Lint findings of the loaded frame. */
   findings:      Finding[];
-  /** Finding count per frame id, for the frames of this canvas linted so far (the timeline markers). */
-  lintedFrames:  Record<number, number>;
+  /** Findings per frame id, for the frames of this canvas linted so far (the timeline markers). */
+  lintedFrames:  Record<number, FrameLint>;
   /** Context state after the selected command (`index`) and the one before it; set by the replay. */
   inspected:     { index: number; state: StateSnapshot; prev: StateSnapshot | null } | null;
 }
@@ -180,11 +191,11 @@ export const usePanelStore = create<PanelStore>()((set) => ({
       const same = findings.length === s.findings.length
         && findings.every((f, i) => f.ruleId === s.findings[i].ruleId && f.frameId === s.findings[i].frameId
           && f.message === s.findings[i].message && f.commandIndices.length === s.findings[i].commandIndices.length);
-      const counted = frameId === null || s.lintedFrames[frameId] === findings.length;
+      const counted = frameId === null || s.lintedFrames[frameId]?.count === findings.length;
       if (same && counted) return s;
       return {
         findings: same ? s.findings : findings,
-        lintedFrames: counted || frameId === null ? s.lintedFrames : { ...s.lintedFrames, [frameId]: findings.length },
+        lintedFrames: counted || frameId === null ? s.lintedFrames : { ...s.lintedFrames, [frameId]: { count: findings.length, worst: worstOf(findings) } },
       };
     }),
 

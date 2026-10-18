@@ -15,7 +15,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 
 import { usePanelStore, selectActions } from '../usePanelStore';
 import type { CanvasCommand, SerializedRef } from '../../types/canvas-commands';
 
-/** Row height in px; must match `.command-item { height }` in panel.css. */
+/** Row height in px; must match `--row-h` in panel.css. */
 const ROW_H = 22;
 const OVERSCAN = 10;
 
@@ -102,9 +102,9 @@ export function CommandList() {
           <div style={{ transform: `translateY(${first * ROW_H}px)` }}>{rows}</div>
         </div>
       ) : (
-        <p className="command-list__empty">{hasFrames ? 'This frame was evicted.' : 'No frames captured yet.'}</p>
+        <p className="empty">{hasFrames ? 'No frame loaded.' : 'No commands yet. They appear when the inspected page draws.'}</p>
       )}
-      {loaded?.frame.truncated && <p className="command-list__empty">Frame truncated at the history's byte cap.</p>}
+      {loaded?.frame.truncated && <p className="empty">Frame truncated at the history's byte cap.</p>}
     </div>
   );
 }

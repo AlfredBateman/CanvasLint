@@ -34,11 +34,11 @@ test('commands drawn after page idle are captured', async ({ context, baseUrl, w
 test('B3: a page draw is visible to the panel without reopening it', async ({ context, baseUrl, openPanel, tabId }) => {
   const page = await openCanvasPage(context, `${baseUrl}/test.html`);
   const panel = await openPanel(await tabId(page));
-  await expect(panel.locator('.timeline-bar__step')).toBeVisible(); // panel mounted, nothing captured
+  await expect(panel.locator('.frame-counter__step')).toBeVisible(); // panel mounted, nothing captured
   await draw(page, N);
   // Live mode loads the newest frame: the N commands drawn in one task.
   await expect(panel.locator('.command-item')).toHaveCount(N, { timeout: 5_000 });
-  await expect(panel.locator('.timeline-bar__total')).toHaveText('/ 0001 frm');
+  await expect(panel.locator('.frame-counter__total')).toHaveText('/ 0001 frm');
 });
 
 test("B5: a tab navigating does not wipe another tab's capture", async ({ context, baseUrl, workerState, openPanel, tabId }) => {
@@ -186,17 +186,17 @@ test('worker restart: lost history is reported as interrupted until reset', asyn
 
   await stopWorker(); // what Chrome does after 30 s without events
   const panel = await openPanel(await tabId(page)); // DevTools opened afterwards
-  await expect(panel.locator('.notice')).toContainText('Capture was interrupted');
+  await expect(panel.locator('.notice--warning')).toContainText('Capture was interrupted');
   const lost = await workerState(page);
   expect([lost.interrupted, lost.commandCount]).toEqual([true, 0]);
 
   // Capture carries on into the new worker; the notice stays.
   await draw(page, 3);
   await expect(panel.locator('.command-item')).toHaveCount(3);
-  await expect(panel.locator('.notice')).toBeVisible();
+  await expect(panel.locator('.notice--warning')).toBeVisible();
 
   await panel.getByRole('button', { name: /Hard reset/ }).click();
-  await expect(panel.locator('.notice')).toBeHidden();
+  await expect(panel.locator('.notice--warning')).toBeHidden();
   expect((await workerState(page)).interrupted).toBe(false);
 });
 
@@ -206,6 +206,6 @@ test('worker restart while the panel is open: it reconnects and shows the notice
   await draw(page, N);
   await expect(panel.locator('.command-item')).toHaveCount(N);
   await stopWorker();
-  await expect(panel.locator('.notice')).toContainText('Capture was interrupted');
+  await expect(panel.locator('.notice--warning')).toContainText('Capture was interrupted');
   await expect(panel.locator('.command-item')).toHaveCount(0);
 });

@@ -1,17 +1,20 @@
 /**
  * TimelineSlider.tsx
  *
- * Scrubs the frames of the selected canvas.
+ * Scrubs the frames of the selected canvas, and the commands of the loaded frame.
  *
  * • cursor === null  → Live mode. Slider at the newest frame, which it follows.
  * • cursor === id    → That frame is loaded and replayed.
  *
+ * Each track is a transparent native range input over a drawn ruler: one tick per
+ * frame (per power of ten of frames once there are more than ~100), a taller tick
+ * every tenth, the replayed part shaded, finding markers under the ruler coloured
+ * by their worst severity. The input's thumb is the playhead; a flag with the
+ * position rides on it. FrameCounter (shown in the header) reads the same state.
+ *
  * ── Keyboard support ──────────────────────────────────────────────────────────
  * Arrow keys nudge by 1 frame. Shift+Arrow nudges by 10.
  * Home/End jump to the oldest frame / back to live.
- *
- * A second slider steps through the commands of the loaded frame; it shares
- * the command cursor with the command list.
  *
  * ── Performance ───────────────────────────────────────────────────────────────
  * onChange fires on every pixel of drag; the latest value is committed once
@@ -21,6 +24,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePanelStore, selectActions } from '../usePanelStore';
+import { OFFLINE_ID } from '../offline';
 
 /** Shows the dragged value immediately and commits the latest one per animation frame. */
 function useRafCommit(commit: (v: number) => void): [number | null, (v: number) => void] {
@@ -37,9 +41,33 @@ function useRafCommit(commit: (v: number) => void): [number | null, (v: number) 
   return [pending, schedule];
 }
 
-/** Ruler spacing: a power of ten that gives at most ~100 ticks across the track. */
-function tickEvery(max: number): number {
-  return 10 ** Math.max(1, Math.ceil(Math.log10(Math.max(1, max) / 100)));
+/** Ruler spacing: 1 up to ~100 steps, else a power of ten that gives at most ~100 ticks across the track. */
+function tickEvery(span: number): number {
+  return 10 ** Math.max(0, Math.ceil(Math.log10(Math.max(1, span) / 100)));
+}
+
+const padTo = (count: number) => {
+  const width = Math.max(4, String(count).length);
+  return (n: number) => String(n).padStart(width, '0');
+};
+
+/** Header readout: mode (live / replay / file), 1-based position of the cursor frame, and the frame total. */
+export function FrameCounter() {
+  const range   = usePanelStore((s) => s.frameRange);
+  const cursor  = usePanelStore((s) => s.frameCursor);
+  const offline = usePanelStore((s) => s.canvasId === OFFLINE_ID);
+  const count = range ? range.lastId - range.firstId + 1 : 0;
+  const position = range ? Math.min(Math.max(cursor ?? range.lastId, range.firstId), range.lastId) - range.firstId + 1 : 0;
+  const pad = padTo(count);
+  const mode = offline ? 'offline' : cursor === null ? 'live' : 'replay';
+
+  return (
+    <div className="frame-counter" role="group" aria-label="Frame position" aria-live="polite" aria-atomic="true">
+      <span className={`frame-counter__mode frame-counter__mode--${mode} label`}>{offline ? 'file' : mode}</span>
+      <output className={`frame-counter__step${count > 0 ? '' : ' frame-counter__step--idle'}`}>{pad(position)}</output>
+      <span className="frame-counter__total">/ {pad(count)} frm</span>
+    </div>
+  );
 }
 
 export function TimelineSlider() {
@@ -48,6 +76,7 @@ export function TimelineSlider() {
   const commandCount  = usePanelStore((s) => s.frame?.frame.commands.length ?? 0);
   const commandCursor = usePanelStore((s) => s.commandCursor);
   const linted = usePanelStore((s) => s.lintedFrames);
+  const offline = usePanelStore((s) => s.canvasId === OFFLINE_ID);
   const { setFrameCursor, setCommandCursor } = usePanelStore(selectActions);
 
   const first = range?.firstId ?? 0;
@@ -79,43 +108,45 @@ export function TimelineSlider() {
     else if (e.key === 'End')  { e.preventDefault(); move(last); }
   }, [value, first, last, move]);
 
-  // ── Label ────────────────────────────────────────────────────────────────
+  // ── Geometry: fractions of the track for the playhead, ruler and markers ──
   const position  = value - first + 1;
   const stepLabel = isLive ? 'LIVE' : `Frame ${position} / ${count}`;
-
-  const width = Math.max(4, String(count).length);
-  const pad   = (n: number) => String(n).padStart(width, '0');
+  const pad   = padTo(count);
   const span  = Math.max(0, last - first);
-  const tick  = tickEvery(span);
-  const marked = Object.entries(linted).filter(([id, n]) => n > 0 && Number(id) >= first && Number(id) <= last);
+  const marked = Object.entries(linted).filter(([id, l]) => l.count > 0 && Number(id) >= first && Number(id) <= last);
 
-  // Position shading + ruler spacing, as percentages of the track
-  const trackStyle = {
-    '--pos':  span > 0 ? `${((value - first) / span) * 100}%` : '0%',
-    '--tick': span > 0 ? `${(tick / span) * 100}%` : '100%',
+  const frac = (v: number, s: number) => (s > 0 ? v / s : 0);
+  const frameStyle = {
+    '--p':    frac(value - first, span),
+    '--tick': span > 0 ? `${(tickEvery(span) / span) * 100}%` : '100%',
+  } as React.CSSProperties;
+  const cmdSpan = Math.max(0, commandCount - 1);
+  const cmdStyle = {
+    '--p': frac(commandValue, cmdSpan),
   } as React.CSSProperties;
 
   return (
     <div className="timeline-bar" role="group" aria-label="Frame timeline">
-      <div className="timeline-bar__readout" aria-live="polite" aria-atomic="true">
-        <span className={`timeline-bar__label${isLive ? '' : ' timeline-bar__label--replay'}`}>
-          {isLive ? 'live' : 'replay'}
-        </span>
-        {count > 0 ? (
-          <>
-            <output className="timeline-bar__step">{pad(position)}</output>
-            <span className="timeline-bar__total">/ {pad(count)} frm</span>
-          </>
-        ) : (
-          <output className="timeline-bar__step timeline-bar__step--idle">{pad(0)}</output>
+      <span className="timeline-bar__label label">frames</span>
+      <div className={`tl${count === 0 ? ' tl--off' : ''}`} style={frameStyle}>
+        <div className="tl__ruler label" aria-hidden="true">{count === 0 ? 'no frames recorded' : null}</div>
+        {count > 0 && (
+          <span className={`tl__flag${frac(value - first, span) > 0.5 ? ' tl__flag--end' : ''}`} aria-hidden="true">{pad(position)}</span>
         )}
-      </div>
-
-      <div className="timeline-bar__track">
+        {marked.length > 0 && (
+          <div className="timeline-bar__marks" role="img" aria-label={`Frames with lint findings: ${marked.map(([id]) => id).join(', ')}`}>
+            {marked.map(([id, l]) => (
+              <span
+                key={id}
+                className={`timeline-mark timeline-mark--${l.worst}`}
+                style={{ '--f': frac(Number(id) - first, span) } as React.CSSProperties}
+              />
+            ))}
+          </div>
+        )}
         <input
           type="range"
           className="timeline-slider"
-          style={trackStyle}
           min={first}
           max={last}
           value={value}
@@ -126,44 +157,28 @@ export function TimelineSlider() {
           aria-label={`Timeline — ${stepLabel}`}
           aria-valuetext={stepLabel}
         />
-
-        {marked.length > 0 && (
-          <div className="timeline-bar__marks" role="img" aria-label={`Frames with lint findings: ${marked.map(([id]) => id).join(', ')}`}>
-            {marked.map(([id, n]) => (
-              <span
-                key={id}
-                className="timeline-mark"
-                style={{ left: span > 0 ? `${((Number(id) - first) / span) * 100}%` : '0%' }}
-                title={`Frame #${id}: ${n} finding${n > 1 ? 's' : ''}`}
-              />
-            ))}
-          </div>
-        )}
-
-        <div className="timeline-bar__scale" aria-hidden="true">
-          <span>{isLive ? 'following newest frame' : `frame #${value}`}</span>
-          <span>tick = {tick} frm</span>
-        </div>
       </div>
+      <output className="timeline-bar__readout" title="Frame id">{count === 0 ? '—' : isLive ? (offline ? 'last frame' : 'live edge') : `id #${value}`}</output>
 
-      <div className="timeline-bar__readout">
-        <span className="timeline-bar__label">cmd</span>
-        <output className="timeline-bar__command">
-          {commandCount > 0 ? `${commandValue + 1} / ${commandCount}` : '0 / 0'}
-        </output>
+      <span className="timeline-bar__label label">cmds</span>
+      <div className={`tl tl--cmd${commandCount === 0 ? ' tl--off' : ''}`} style={cmdStyle}>
+        <div className="tl__ruler" aria-hidden="true" />
+        <input
+          type="range"
+          className="timeline-slider"
+          min={0}
+          max={Math.max(0, commandCount - 1)}
+          value={Math.max(0, commandValue)}
+          step={1}
+          disabled={commandCount === 0}
+          onChange={(e) => scheduleCommand(Number(e.target.value))}
+          aria-label="Command in frame"
+          aria-valuetext={`Command ${commandValue + 1} of ${commandCount}`}
+        />
       </div>
-      <input
-        type="range"
-        className="timeline-slider"
-        min={0}
-        max={Math.max(0, commandCount - 1)}
-        value={Math.max(0, commandValue)}
-        step={1}
-        disabled={commandCount === 0}
-        onChange={(e) => scheduleCommand(Number(e.target.value))}
-        aria-label="Command in frame"
-        aria-valuetext={`Command ${commandValue + 1} of ${commandCount}`}
-      />
+      <output className="timeline-bar__readout timeline-bar__command">
+        {commandCount > 0 ? `${commandValue + 1} / ${commandCount}` : '0 / 0'}
+      </output>
     </div>
   );
 }

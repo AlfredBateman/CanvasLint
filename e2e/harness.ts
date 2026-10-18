@@ -36,7 +36,7 @@ interface Fixtures {
   /** Reads the worker's capture state and commands for a page's tab, subscribing like a panel (DEVTOOLS_INIT). */
   workerState: (page: Page) => Promise<WorkerState>;
   /** Loads the real panel page with chrome.devtools stubbed to inspect `inspectedTabId`. */
-  openPanel: (inspectedTabId: number) => Promise<Page>;
+  openPanel: (inspectedTabId: number, themeName?: 'dark' | 'default') => Promise<Page>;
   /** Stops the extension's service worker, as Chrome does when it idles out (ServiceWorker.stopAllWorkers). */
   stopWorker: () => Promise<void>;
 }
@@ -152,11 +152,11 @@ export const test = base.extend<Fixtures & InternalFixtures>({
   },
 
   openPanel: async ({ context, extensionId }, use) => {
-    await use(async (inspectedTabId) => {
+    await use(async (inspectedTabId, themeName = 'dark') => {
       const page = await context.newPage();
-      await page.addInitScript((tabId) => {
-        (chrome as any).devtools = { inspectedWindow: { tabId }, panels: {} };
-      }, inspectedTabId);
+      await page.addInitScript(([tabId, theme]) => {
+        (chrome as any).devtools = { inspectedWindow: { tabId }, panels: { themeName: theme, setThemeChangeHandler() {} } };
+      }, [inspectedTabId, themeName] as const);
       await page.goto(`chrome-extension://${extensionId}/panel/index.html`);
       return page;
     });

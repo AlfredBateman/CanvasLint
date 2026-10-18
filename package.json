@@ -15,7 +15,8 @@
     "lint": "eslint src",
     "test": "vitest run --passWithNoTests && playwright test",
     "test:e2e": "playwright test",
-    "bench": "npm run build && node scripts/bench.mjs"
+    "shots": "node scripts/shots.mjs",
+    "bench":"npm run build && node scripts/bench.mjs"
   },
   "dependencies": {
     "react": "^18.3.1",

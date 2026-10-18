@@ -25,14 +25,14 @@ export function FindingsList() {
   const commandCursor = usePanelStore((s) => s.commandCursor);
   const { setCommandCursor } = usePanelStore(selectActions);
 
-  if (!loaded || !meta) return <p className="findings__empty">No frame selected.</p>;
+  if (!loaded || !meta) return <p className="empty">No frame selected.</p>;
 
   const skipped = Object.entries(skippedRules(meta, loaded.frame.id > firstId));
   const titles = new Map(RULES.map((r) => [r.id, r.title]));
 
   return (
     <div className="findings">
-      {findings.length === 0 && <p className="findings__empty">No issues found in this frame</p>}
+      {findings.length === 0 && <p className="empty">No issues found in this frame</p>}
 
       {GROUPS.map(({ severity, label }) => {
         const items = findings.filter((f) => SEVERITY.get(f.ruleId) === severity);
@@ -46,7 +46,7 @@ export function FindingsList() {
                 const where = first === undefined ? 'the canvas as a whole'
                   : `command #${first}${f.commandIndices.length > 1 ? ` (+${f.commandIndices.length - 1} more)` : ''}`;
                 return (
-                  <li key={`${f.ruleId}-${i}`} className="finding">
+                  <li key={`${f.ruleId}-${i}`} className={`finding finding--${severity}`}>
                     <button
                       className="finding__body"
                       disabled={first === undefined}

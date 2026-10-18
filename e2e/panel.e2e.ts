@@ -78,35 +78,36 @@ test('S15: the warning count follows the replay while scrubbing frames and comma
   const page = await openCanvasPage(context, `${baseUrl}/test.html`);
   const panel = await openPanel(await tabId(page));
   await drawFrames(page, [['fill', 'put'], ['fill']]);
-  await expect(panel.locator('.timeline-bar__total')).toHaveText('/ 0002 frm');
+  await expect(panel.locator('.frame-counter__total')).toHaveText('/ 0002 frm');
 
-  const warn = panel.locator('.stat', { hasText: 'warn' });
+  const warn = panel.locator('.stat', { hasText: 'replay warnings' });
   const frames = panel.getByLabel(/^Timeline/);
-  await expect(warn).toHaveText('warn 0'); // live: frame 2 is clean
+  await expect(warn).toHaveText('replay warnings 0'); // live: frame 2 is clean
   for (let i = 0; i < 3; i++) {
     await frames.press('Home');
-    await expect(warn).toHaveText('warn 1');
+    await expect(warn).toHaveText('replay warnings 1');
+    await expect(panel.locator('.canvas-foot__issues summary')).toHaveText('1 replay warning'); // and the list says which
     await frames.press('End');
-    await expect(warn).toHaveText('warn 0');
+    await expect(warn).toHaveText('replay warnings 0');
   }
 
   // Command stepper inside frame 1, synced with the command list.
   await frames.press('Home');
   const commands = panel.getByLabel('Command in frame');
   await commands.press('Home');
-  await expect(warn).toHaveText('warn 0'); // only fillRect replayed
+  await expect(warn).toHaveText('replay warnings 0'); // only fillRect replayed
   await expect(panel.locator('.command-item--selected .command-item__index')).toHaveText('000');
   await panel.locator('.command-item').nth(1).click();
   await expect(commands).toHaveValue('1');
   await expect(panel.locator('.timeline-bar__command')).toHaveText('2 / 2');
-  await expect(warn).toHaveText('warn 1');
+  await expect(warn).toHaveText('replay warnings 1');
 });
 
 test('O7: the frame slider keeps the dragged value until the next animation frame commits it', async ({ context, baseUrl, openPanel, tabId }) => {
   const page = await openCanvasPage(context, `${baseUrl}/test.html`);
   const panel = await openPanel(await tabId(page));
   await drawFrames(page, [['fill'], ['fill'], ['fill']]);
-  await expect(panel.locator('.timeline-bar__total')).toHaveText('/ 0003 frm');
+  await expect(panel.locator('.frame-counter__total')).toHaveText('/ 0003 frm');
 
   // Three input events in one task, as a fast drag produces: the thumb must not snap back in between.
   const afterBurst = await panel.getByLabel(/^Timeline/).evaluate((input: HTMLInputElement) => {
@@ -118,7 +119,7 @@ test('O7: the frame slider keeps the dragged value until the next animation fram
     return input.value;
   });
   expect(afterBurst).toBe('0');
-  await expect(panel.locator('.timeline-bar__step').first()).toHaveText('0001');
+  await expect(panel.locator('.frame-counter__step').first()).toHaveText('0001');
   await expect(panel.getByLabel(/^Timeline/)).toBeEnabled();
 });
 
@@ -135,7 +136,7 @@ test('S15: the newest frame is refetched when it grows after an eager flush', as
   const count = panel.getByRole('region', { name: 'Frame commands' }).locator('.pane__meta');
   await expect(count).toHaveText('4096');
   await expect(count).toHaveText('4200');
-  await expect(panel.locator('.timeline-bar__total')).toHaveText('/ 0001 frm');
+  await expect(panel.locator('.frame-counter__total')).toHaveText('/ 0001 frm');
 });
 
 test('a 10,000-command frame renders only the visible rows of the command list', async ({ context, baseUrl, openPanel, tabId }) => {

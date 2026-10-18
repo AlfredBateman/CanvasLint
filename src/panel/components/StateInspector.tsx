@@ -37,7 +37,7 @@ export function StateInspector() {
   const inspected = usePanelStore((s) => s.inspected);
   const method    = usePanelStore((s) => s.frame?.frame.commands[s.inspected?.index ?? -1]?.method);
 
-  if (!inspected) return <p className="findings__empty">No frame selected.</p>;
+  if (!inspected) return <p className="empty">No frame selected.</p>;
 
   const rows      = diffState(inspected.prev, inspected.state);
   const changed   = rows.filter((r) => r.changed);

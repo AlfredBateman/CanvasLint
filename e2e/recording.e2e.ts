@@ -50,9 +50,9 @@ test('export then import: the offline replay is pixel-identical, live capture co
   });
   await panel.reload();
   await drawScene(page);
-  await expect(panel.locator('.timeline-bar__total')).toHaveText('/ 0001 frm');
+  await expect(panel.locator('.frame-counter__total')).toHaveText('/ 0001 frm');
   await expect.poll(() => replayPixel(panel, 120, 40)).toEqual([255, 0, 0, 255]); // the image has loaded and replayed
-  await expect(panel.locator('.stat', { hasText: 'warn' })).toHaveText('warn 0');
+  await expect(panel.locator('.stat', { hasText: 'replay warnings' })).toHaveText('replay warnings 0');
   const live = await replayDataUrl(panel);
 
   const [download] = await Promise.all([panel.waitForEvent('download'), panel.getByRole('button', { name: 'Export' }).click()]);
@@ -67,7 +67,7 @@ test('export then import: the offline replay is pixel-identical, live capture co
   await expect(panel.getByLabel('Canvas', { exact: true }).locator('option:checked')).toHaveText(/^offline · recording\.json\.gz · 200×100/);
   await expect.poll(() => replayPixel(panel, 120, 40)).toEqual([255, 0, 0, 255]);
   expect(await replayDataUrl(panel)).toBe(live);
-  await expect(panel.locator('.stat', { hasText: 'warn' })).toHaveText('warn 0');
+  await expect(panel.locator('.stat', { hasText: 'replay warnings' })).toHaveText('replay warnings 0');
 
   // Live capture goes on while the offline recording is shown; going back shows it.
   await page.evaluate(async () => {
@@ -75,10 +75,10 @@ test('export then import: the offline replay is pixel-identical, live capture co
     await new Promise(requestAnimationFrame);
   });
   await expect.poll(async () => (await workerState(page)).frames.length).toBe(2);
-  await expect(panel.locator('.timeline-bar__total')).toHaveText('/ 0001 frm'); // still the file's single frame
+  await expect(panel.locator('.frame-counter__total')).toHaveText('/ 0001 frm'); // still the file's single frame
   await panel.getByRole('button', { name: 'Back to live' }).click();
   await expect(panel.getByRole('status').filter({ hasText: 'OFFLINE' })).toHaveCount(0);
-  await expect(panel.locator('.timeline-bar__total')).toHaveText('/ 0002 frm');
+  await expect(panel.locator('.frame-counter__total')).toHaveText('/ 0002 frm');
 });
 
 test('an imported image replays in a panel that has not loaded it before', async ({ context, baseUrl, openPanel, tabId }, info) => {
