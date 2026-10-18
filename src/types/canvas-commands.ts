@@ -159,53 +159,33 @@ export interface SetFilterCommand               extends SetterBase { method: 'se
 
 // ─── Master union ──────────────────────────────────────────────────────────
 
-/** All intercepted path-construction commands. */
-export type PathCommand =
-  | BeginPathCommand | ClosePathCommand | MoveToCommand | LineToCommand
-  | BezierCurveToCommand | QuadraticCurveToCommand | ArcCommand | ArcToCommand
-  | EllipseCommand | RectCommand;
-
-/** fill / stroke. */
-export type PathTerminatorCommand = FillCommand | StrokeCommand;
-
-/** All commands that rasterise pixels (path terminators + direct rect/text/image draws). */
-export type PaintCommand =
-  | PathTerminatorCommand
-  | FillRectCommand | StrokeRectCommand | ClearRectCommand
-  | FillTextCommand | StrokeTextCommand
-  | DrawImage3Command | DrawImage5Command | DrawImage9Command
-  | PutImageDataCommand;
-
-/** All property-setter commands. */
-export type SetterCommand =
-  | SetFillStyleCommand | SetStrokeStyleCommand | SetGlobalAlphaCommand
-  | SetLineWidthCommand | SetLineCapCommand | SetLineJoinCommand
-  | SetMiterLimitCommand | SetLineDashOffsetCommand | SetLineDashCommand
-  | SetShadowColorCommand | SetShadowBlurCommand
-  | SetShadowOffsetXCommand | SetShadowOffsetYCommand
-  | SetFontCommand | SetTextAlignCommand | SetTextBaselineCommand
-  | SetGlobalCompositeOpCommand | SetImageSmoothingEnabledCommand
-  | SetImageSmoothingQualityCommand | SetDirectionCommand | SetFilterCommand;
-
-/** All intercepted transform commands. */
-export type TransformCommand_ =
-  | TranslateCommand | RotateCommand | ScaleCommand
-  | TransformCommand | SetTransformCommand | ResetTransformCommand;
-
-/** All intercepted state commands. */
-export type StateCommand = SaveCommand | RestoreCommand | ClipCommand;
-
 /**
  * The complete discriminated union of every command the proxy can emit.
  * Downstream consumers should switch on `command.method`.
  */
 export type CanvasCommand =
-  | PathCommand
-  | PaintCommand
-  | StateCommand
-  | TransformCommand_
+  // path construction
+  | BeginPathCommand | ClosePathCommand | MoveToCommand | LineToCommand
+  | BezierCurveToCommand | QuadraticCurveToCommand | ArcCommand | ArcToCommand
+  | EllipseCommand | RectCommand
+  // painting
+  | FillCommand | StrokeCommand | FillRectCommand | StrokeRectCommand | ClearRectCommand
+  | FillTextCommand | StrokeTextCommand
+  | DrawImage3Command | DrawImage5Command | DrawImage9Command | PutImageDataCommand
+  // state and transform
+  | SaveCommand | RestoreCommand | ClipCommand
+  | TranslateCommand | RotateCommand | ScaleCommand
+  | TransformCommand | SetTransformCommand | ResetTransformCommand
+  // setters (setLineDash is a method)
   | SetLineDashCommand
-  | SetterCommand;
+  | SetFillStyleCommand | SetStrokeStyleCommand | SetGlobalAlphaCommand
+  | SetLineWidthCommand | SetLineCapCommand | SetLineJoinCommand
+  | SetMiterLimitCommand | SetLineDashOffsetCommand
+  | SetShadowColorCommand | SetShadowBlurCommand
+  | SetShadowOffsetXCommand | SetShadowOffsetYCommand
+  | SetFontCommand | SetTextAlignCommand | SetTextBaselineCommand
+  | SetGlobalCompositeOpCommand | SetImageSmoothingEnabledCommand
+  | SetImageSmoothingQualityCommand | SetDirectionCommand | SetFilterCommand;
 
 /** Methods that read without changing the context or its pixels: recorded (for lint), skipped by replay. */
 export const READ_ONLY_METHODS: ReadonlySet<string> = new Set([
