@@ -75,6 +75,24 @@ describe('createReplayer', () => {
     expect(replay(ctx, [], -1, assets)).toMatchObject({ index: -1, prev: null }); // empty frame
   });
 
+  it('warns that drawImage from a canvas is not replayed', () => {
+    const { ctx, calls } = fakeContext();
+    const replay = createReplayer();
+    const ref = (originalType: string) => ({ __type: 'SerializedRef' as const, refId: originalType, originalType });
+    const commands: CanvasCommand[] = [
+      { method: 'drawImage:3', args: [ref('HTMLCanvasElement'), 0, 0] },
+      { method: 'drawImage:5', args: [ref('OffscreenCanvas'), 0, 0, 1, 1] },
+      { method: 'drawImage:3', args: [ref('ImageBitmap'), 0, 0] },
+    ];
+    const { issues, skipped } = replay(ctx, commands, 2, assets);
+    expect(issues.map((i) => [i.atIndex, i.message])).toEqual([
+      [0, 'drawImage from a canvas is not replayed'],
+      [1, 'drawImage from a canvas is not replayed'],
+      [2, 'Cannot restore ImageBitmap (refId: ImageBit…)'],
+    ]);
+    expect([skipped, calls.drawImage]).toEqual([3, undefined]);
+  });
+
   it('keeps the warnings of the commands already run', () => {
     const { ctx } = fakeContext();
     const replay = createReplayer();

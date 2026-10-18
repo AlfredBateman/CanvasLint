@@ -89,6 +89,8 @@ function loadImage(url: string): HTMLImageElement | null {
 
 // ─── Ref resolution ──────────────────────────────────────────────────────────
 
+const CANVAS_SOURCES: ReadonlySet<string> = new Set(['HTMLCanvasElement', 'OffscreenCanvas']);
+
 /**
  * Attempts to resolve a SerializedRef to a usable value for the replay ctx.
  * Returns the resolved value, or null if it cannot be resolved (caller skips).
@@ -114,10 +116,13 @@ function resolveRef(
     return img;
   }
 
-  // Gradients, patterns, Path2D objects cannot be reconstructed
+  // Gradients, patterns, Path2D objects cannot be reconstructed; nor can another
+  // canvas's pixels (its own frames are not replayed into it here).
   issues.push({
     kind:    'unresolved-ref',
-    message: `Cannot restore ${ref.originalType} (refId: ${ref.refId.slice(0, 8)}…)`,
+    message: CANVAS_SOURCES.has(ref.originalType)
+      ? 'drawImage from a canvas is not replayed'
+      : `Cannot restore ${ref.originalType} (refId: ${ref.refId.slice(0, 8)}…)`,
     atIndex: cmdIndex,
   });
   return null;

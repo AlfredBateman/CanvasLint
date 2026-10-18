@@ -127,6 +127,21 @@ test('S2: stepping back replays from a context without the current path', async 
   await expect.poll(() => replayPixels(panel, [[10, 10], [120, 70]])).toEqual([200, 100, black, clear]);
 });
 
+test('drawImage from another canvas is listed as not replayed', async ({ context, baseUrl, openPanel, tabId }) => {
+  const page = await openCanvasPage(context, `${baseUrl}/test.html`);
+  const panel = await openPanel(await tabId(page));
+  await page.evaluate(() => {
+    const ctx = document.querySelector('canvas')!.getContext('2d')!;
+    ctx.fillRect(0, 0, 1, 1); // canvas 0: the one the panel selects
+    const layer = new OffscreenCanvas(10, 10);
+    layer.getContext('2d')!.fillRect(0, 0, 10, 10);
+    ctx.drawImage(layer, 20, 20);
+  });
+  await expect(panel.locator('.command-item')).toHaveCount(2);
+  await panel.locator('.canvas-foot__issues summary').click();
+  await expect(panel.locator('.canvas-foot__list li')).toHaveText(['#1drawImage from a canvas is not replayed']);
+});
+
 test('S15: the warning count follows the replay while scrubbing frames and commands', async ({ context, baseUrl, openPanel, tabId }) => {
   const page = await openCanvasPage(context, `${baseUrl}/test.html`);
   const panel = await openPanel(await tabId(page));
