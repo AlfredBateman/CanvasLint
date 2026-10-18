@@ -34,7 +34,6 @@ const RECORDING_PILL: Record<RecordingStatus, { label: string; tone: string }> =
   idle:      { label: 'idle',   tone: '' },
   recording: { label: 'rec',    tone: ' pill--rec' },
   paused:    { label: 'paused', tone: ' pill--warning' },
-  error:     { label: 'error',  tone: ' pill--error' },
 };
 
 export function PanelHeader({

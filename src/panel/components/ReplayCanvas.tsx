@@ -28,7 +28,6 @@ function emptyState(noFrames: boolean, recording: string, connection: string): {
   if (!noFrames) return { title: 'No frame loaded', body: 'The selected frame is no longer in the history, or is still loading.' };
   if (recording === 'recording') return { title: 'Waiting for a frame', body: 'Recording is on. A frame appears when the inspected page draws to a 2D canvas. WebGL and WebGPU canvases are not captured.' };
   if (recording === 'paused') return { title: 'Recording is paused', body: 'Press Rec to capture frames.' };
-  if (recording === 'error') return { title: 'Recording failed', body: 'Injection or connection failed for this page.' };
   return { title: 'Not recording', body: 'Press Rec, then draw on the inspected page.' };
 }
 
