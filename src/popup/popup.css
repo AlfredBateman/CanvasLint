@@ -9,7 +9,7 @@
   --color-accent: #5c8dfc;
   --color-error: #f85149;
   --color-ok: #3fb950;
-  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-sans: ui-sans-serif, system-ui, 'Segoe UI', sans-serif;
 }
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }

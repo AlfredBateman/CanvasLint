@@ -75,8 +75,6 @@ export const test = base.extend<Fixtures & InternalFixtures>({
       channel: 'chromium',
       args: [`--disable-extensions-except=${DIST}`, `--load-extension=${DIST}`],
     });
-    // The panel and popup load Google Fonts (ledger S9); keep tests offline-safe.
-    await context.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.abort());
     await use(context);
     await context.close();
     fs.rmSync(userDataDir, { recursive: true, force: true });
