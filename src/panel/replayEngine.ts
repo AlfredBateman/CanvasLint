@@ -54,7 +54,6 @@ type Assets = Record<string, string>;
 export type ReplayWarningKind =
   | 'unresolved-ref'   // Object ref can't be restored (gradient, pattern, path2D)
   | 'async-asset'      // Image URL not yet loaded; draw skipped
-  | 'state-stack-drift'// save/restore mismatch detected
   | 'unknown-command'; // Method not handled (future-proofing)
 
 export interface ReplayIssue {

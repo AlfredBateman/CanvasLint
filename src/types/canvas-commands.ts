@@ -48,7 +48,7 @@
  *
  * `data` is what replay rebuilds the object from: an image's URL, a Path2D's
  * recorded ops (JSON). Without it (gradients, patterns, ImageData, canvases) the
- * command is skipped with a `ReplayWarning`.
+ * command is skipped with a replay warning.
  */
 export interface SerializedRef {
   readonly __type: 'SerializedRef';

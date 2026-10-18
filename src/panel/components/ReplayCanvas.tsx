@@ -34,8 +34,7 @@ function emptyState(noFrames: boolean, recording: string, connection: string): {
 
 /** The replay's warnings, in their own component: every replay sets a new warnings array, which must not re-render the canvas. */
 function ReplayIssues() {
-  const warnings = usePanelStore((s) => s.warnings);
-  const issues = warnings.filter((w) => w.kind !== 'buffer-full');
+  const issues = usePanelStore((s) => s.warnings);
   if (issues.length === 0) return null;
   return (
     <details className="canvas-foot__issues">
@@ -105,11 +104,7 @@ export function ReplayCanvas() {
     const { commands } = loaded.frame;
     const result = replay(ctx, commands, commandCursor ?? commands.length - 1, loaded.assets);
     // Replaces the previous replay's warnings, so the count always matches what is on screen.
-    setWarnings(result.issues.map((issue) => ({
-      kind:    issue.kind === 'unknown-command' ? 'unresolved-ref' : issue.kind,
-      message: issue.message,
-      atIndex: issue.atIndex,
-    })));
+    setWarnings(result.issues);
     setInspected({ index: result.index, state: result.state, prev: result.prev });
     if (result.durationMs > 100) {
       console.warn(`[CanvasLint:Replay] Slow replay: ${result.durationMs.toFixed(1)}ms for ${result.executed} commands`);

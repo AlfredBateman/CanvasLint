@@ -112,8 +112,7 @@ export function PanelApp() {
   const connectionStatus  = usePanelStore((s) => s.status);
   const recordingStatus   = usePanelStore((s) => s.recordingStatus);
   // A number, not the array: every replay sets a new warnings array.
-  const warningCount      = usePanelStore((s) => s.warnings.filter((w) => w.kind !== 'buffer-full').length
-    + (s.bufferHasWrapped ? 1 : 0));
+  const warningCount      = usePanelStore((s) => s.warnings.length + (s.bufferHasWrapped ? 1 : 0));
   const bufferHasWrapped  = usePanelStore((s) => s.bufferHasWrapped);
   const interrupted       = usePanelStore((s) => s.interrupted);
   const commandCount      = usePanelStore((s) => s.frame?.frame.commands.length ?? 0);

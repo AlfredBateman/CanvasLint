@@ -25,7 +25,8 @@ import { create } from 'zustand';
 
 import { RULES, type Finding, type Severity } from '../lint';
 import type { StateSnapshot } from './contextState';
-import type { ConnectionStatus, RecordingStatus, ReplayWarning } from '../types/app-state';
+import type { ConnectionStatus, RecordingStatus } from '../types/app-state';
+import type { ReplayIssue } from './replayEngine';
 import type { CanvasMeta, Requests } from '../types/messages';
 import { OFFLINE_ID } from './offline';
 
@@ -62,7 +63,7 @@ export interface CaptureSlice {
   /** Bumped by every snapshot and reset: frame ids may restart after one. */
   epoch:            number;
   /** Issues from the latest replay. */
-  warnings:         ReplayWarning[];
+  warnings:         ReplayIssue[];
 }
 
 export interface UISlice {
@@ -100,7 +101,7 @@ export interface PanelActions {
   }) => void;
   applyCount: (payload: { frameCount: number; bufferHasWrapped: boolean }) => void;
   setRecordingStatus: (s: RecordingStatus) => void;
-  setWarnings:        (w: ReplayWarning[]) => void;
+  setWarnings:        (w: ReplayIssue[]) => void;
 
   /** Also selects the first canvas when none is selected. */
   setCanvases:      (canvases: CanvasMeta[]) => void;
